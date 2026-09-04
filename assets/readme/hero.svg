@@ -1,113 +1,105 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-labelledby="title desc">
   <title id="title">Lucia Image</title>
-  <desc id="desc">面向个人的 Cloudflare 图床：上传图片、自动生成中文标签，并获得可分享的原图和页面链接。</desc>
+  <desc id="desc">深蓝月夜中，层叠影像与青色折纸鹤沿朱红路径展开，象征把自己的图片留在自己的云端。</desc>
 
   <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#070b18" />
-      <stop offset="0.58" stop-color="#0d1530" />
-      <stop offset="1" stop-color="#162342" />
+    <linearGradient id="backdrop" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#06101f" />
+      <stop offset="0.58" stop-color="#09172b" />
+      <stop offset="1" stop-color="#111a35" />
     </linearGradient>
-    <linearGradient id="photo-a" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#5c7dd8" />
-      <stop offset="0.52" stop-color="#d6b8df" />
-      <stop offset="1" stop-color="#e86c78" />
+    <radialGradient id="moon" cx="38%" cy="32%" r="66%">
+      <stop stop-color="#ffffff" />
+      <stop offset="0.62" stop-color="#e9e8f5" />
+      <stop offset="1" stop-color="#aaa8c9" />
+    </radialGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#8dddf5" />
+      <stop offset="1" stop-color="#45afd8" />
     </linearGradient>
-    <linearGradient id="photo-b" x1="0" y1="1" x2="1" y2="0">
-      <stop offset="0" stop-color="#203c78" />
-      <stop offset="0.58" stop-color="#76c7e8" />
-      <stop offset="1" stop-color="#dff6ff" />
+    <linearGradient id="landscape-a" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#b8b7df" />
+      <stop offset="0.46" stop-color="#6b76a6" />
+      <stop offset="1" stop-color="#172849" />
     </linearGradient>
-    <clipPath id="photo-clip-a"><rect x="0" y="0" width="196" height="246" rx="20" /></clipPath>
-    <clipPath id="photo-clip-b"><rect x="0" y="0" width="174" height="208" rx="18" /></clipPath>
+    <linearGradient id="landscape-b" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#7ea8c7" />
+      <stop offset="0.48" stop-color="#58668f" />
+      <stop offset="1" stop-color="#13213d" />
+    </linearGradient>
+    <pattern id="grid" width="42" height="42" patternUnits="userSpaceOnUse">
+      <path d="M42 0H0V42" fill="none" stroke="#7fcce8" stroke-opacity="0.055" />
+    </pattern>
+    <filter id="glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="12" />
+    </filter>
   </defs>
 
-  <rect width="1200" height="420" rx="28" fill="url(#sky)" />
-  <path d="M0 330C180 285 320 367 503 326C680 287 812 214 1200 252V420H0Z" fill="#8fd3ff" opacity="0.045" />
-  <circle cx="1063" cy="63" r="72" fill="#eef9ff" opacity="0.06" />
-  <circle cx="1063" cy="63" r="51" fill="none" stroke="#bfeaff" stroke-width="1" opacity="0.18" />
+  <rect width="1200" height="400" rx="24" fill="url(#backdrop)" />
+  <rect width="1200" height="400" rx="24" fill="url(#grid)" />
 
-  <g fill="#dff6ff">
-    <circle cx="80" cy="63" r="2" opacity="0.82" />
-    <circle cx="410" cy="62" r="1.5" opacity="0.64" />
-    <circle cx="570" cy="95" r="2" opacity="0.72" />
-    <circle cx="1132" cy="171" r="1.5" opacity="0.68" />
-    <circle cx="1040" cy="350" r="2" opacity="0.72" />
-    <circle cx="690" cy="362" r="1.5" opacity="0.62" />
-  </g>
-  <g transform="translate(548 53)" fill="#8fd3ff">
-    <path d="M0 8L2.4 2.4L8 0L2.4-2.4L0-8L-2.4-2.4L-8 0L-2.4 2.4Z" opacity="0.9" />
-  </g>
-  <g transform="translate(1111 318)" fill="#8fd3ff">
-    <path d="M0 7L2 2L7 0L2-2L0-7L-2-2L-7 0L-2 2Z" opacity="0.72" />
+  <g opacity="0.28" stroke="#79c6e4">
+    <path d="M708 0V400" />
+    <path d="M772 0V400" />
+    <path d="M836 0V400" />
+    <path d="M900 0V400" />
+    <path d="M964 0V400" />
+    <path d="M1028 0V400" />
+    <path d="M1092 0V400" />
   </g>
 
-  <g id="title-block" transform="translate(72 64)">
-    <g transform="translate(0 0)">
-      <rect width="224" height="30" rx="15" fill="#8fd3ff" opacity="0.1" />
-      <circle cx="17" cy="15" r="4" fill="#8fd3ff" />
-      <text x="31" y="20" fill="#bfeaff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" letter-spacing="1.6">PERSONAL IMAGE HOST</text>
-    </g>
-
-    <text x="0" y="116" fill="#f7fbff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="72" font-weight="760" letter-spacing="-2">Lucia Image</text>
-    <text x="2" y="163" fill="#d9e3f2" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="24" font-weight="500">把喜欢的图片，安静地放进自己的云端。</text>
-    <text x="2" y="198" fill="#8797b5" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="17">Cloudflare Pages · R2 · Workers AI</text>
-
-    <g transform="translate(2 246)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" letter-spacing="0.6">
-      <g>
-        <rect width="104" height="34" rx="17" fill="#f7fbff" opacity="0.08" stroke="#f7fbff" stroke-opacity="0.12" />
-        <text x="52" y="22" fill="#eaf4ff" text-anchor="middle">01 UPLOAD</text>
-      </g>
-      <path d="M116 17H150" stroke="#8fd3ff" stroke-opacity="0.45" />
-      <circle cx="150" cy="17" r="2.5" fill="#8fd3ff" />
-      <g transform="translate(162 0)">
-        <rect width="112" height="34" rx="17" fill="#8fd3ff" opacity="0.11" stroke="#8fd3ff" stroke-opacity="0.24" />
-        <text x="56" y="22" fill="#bfeaff" text-anchor="middle">02 AI TAGS</text>
-      </g>
-      <path d="M286 17H320" stroke="#8fd3ff" stroke-opacity="0.45" />
-      <circle cx="320" cy="17" r="2.5" fill="#8fd3ff" />
-      <g transform="translate(332 0)">
-        <rect width="104" height="34" rx="17" fill="#f7fbff" opacity="0.08" stroke="#f7fbff" stroke-opacity="0.12" />
-        <text x="52" y="22" fill="#eaf4ff" text-anchor="middle">03 SHARE</text>
-      </g>
-    </g>
+  <circle cx="925" cy="70" r="64" fill="#b8b5df" opacity="0.16" filter="url(#glow)" />
+  <circle cx="925" cy="70" r="42" fill="url(#moon)" />
+  <g fill="#c8c4dc" opacity="0.28">
+    <circle cx="912" cy="57" r="8" />
+    <circle cx="939" cy="79" r="10" />
+    <circle cx="915" cy="86" r="5" />
   </g>
 
-  <g id="project-proof" transform="translate(694 60)">
-    <g transform="translate(184 36) rotate(7)">
-      <rect x="8" y="9" width="174" height="208" rx="20" fill="#02050d" opacity="0.35" />
-      <g clip-path="url(#photo-clip-b)">
-        <rect width="174" height="208" fill="url(#photo-b)" />
-        <circle cx="126" cy="45" r="30" fill="#f7fbff" opacity="0.68" />
-        <path d="M-8 165L39 96L77 143L113 88L184 181V220H-8Z" fill="#142a55" opacity="0.72" />
-        <path d="M-8 179L52 125L87 163L127 122L184 176V220H-8Z" fill="#eef9ff" opacity="0.38" />
-      </g>
-      <rect width="174" height="208" rx="18" fill="none" stroke="#dff6ff" stroke-opacity="0.25" />
-    </g>
+  <g id="title-block">
+    <text x="64" y="194" fill="#f6f5f2" font-family="Georgia, 'Times New Roman', serif" font-size="76" letter-spacing="-2">LUCIA</text>
+    <text x="302" y="194" fill="url(#cyan)" font-family="Georgia, 'Times New Roman', serif" font-size="76" letter-spacing="-2">IMAGE</text>
+    <path d="M65 216H506" stroke="#d8e7ef" stroke-opacity="0.24" />
+    <text x="66" y="254" fill="#dbe4ee" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" letter-spacing="6">YOUR IMAGES. YOUR CLOUD.</text>
+  </g>
 
-    <g transform="translate(20 48) rotate(-5)">
-      <rect x="9" y="10" width="196" height="246" rx="22" fill="#02050d" opacity="0.4" />
-      <g clip-path="url(#photo-clip-a)">
-        <rect width="196" height="246" fill="url(#photo-a)" />
-        <circle cx="48" cy="48" r="31" fill="#f8e8ed" opacity="0.7" />
-        <path d="M-10 188L48 101L91 164L132 91L210 196V260H-10Z" fill="#1e2751" opacity="0.64" />
-        <path d="M-10 205L60 143L103 190L147 145L210 204V260H-10Z" fill="#f9d8e2" opacity="0.42" />
-        <path d="M125-6C112 45 130 81 201 104" fill="none" stroke="#ff6572" stroke-width="10" opacity="0.72" />
-      </g>
-      <rect width="196" height="246" rx="20" fill="none" stroke="#f7fbff" stroke-opacity="0.28" />
+  <g id="image-sequence">
+    <g transform="translate(660 166)">
+      <rect x="8" y="8" width="178" height="150" fill="#020711" opacity="0.42" />
+      <rect width="178" height="150" fill="url(#landscape-a)" stroke="#cfeeff" stroke-opacity="0.62" />
+      <circle cx="128" cy="35" r="15" fill="#f2edf7" opacity="0.66" />
+      <path d="M0 116L45 69L79 101L111 61L178 120V150H0Z" fill="#26385d" />
+      <path d="M0 132L50 94L92 122L131 90L178 127V150H0Z" fill="#172640" opacity="0.88" />
     </g>
-
-    <g transform="translate(218 244)">
-      <rect width="202" height="43" rx="21.5" fill="#0b1225" stroke="#8fd3ff" stroke-opacity="0.3" />
-      <circle cx="24" cy="21.5" r="6" fill="#8fd3ff" />
-      <text x="40" y="27" fill="#e6f6ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="15">夜景 · 月亮 · 插画</text>
+    <g transform="translate(825 128)">
+      <rect x="7" y="7" width="150" height="126" fill="#020711" opacity="0.38" />
+      <rect width="150" height="126" fill="url(#landscape-b)" stroke="#a9ddf3" stroke-opacity="0.5" />
+      <path d="M0 94L35 58L66 85L95 48L150 98V126H0Z" fill="#26395b" />
+      <path d="M0 108L42 79L75 101L112 75L150 103V126H0Z" fill="#17243d" opacity="0.84" />
     </g>
-
-    <g transform="translate(245 4)">
-      <path d="M0 18L44 0L29 17L45 30L19 23L7 38L9 22Z" fill="#bfeaff" opacity="0.88" />
-      <path d="M9 22L29 17" stroke="#30598f" stroke-width="1.5" opacity="0.7" />
+    <g transform="translate(968 98)">
+      <rect x="6" y="6" width="123" height="103" fill="#020711" opacity="0.34" />
+      <rect width="123" height="103" fill="url(#landscape-a)" stroke="#96d5ef" stroke-opacity="0.42" />
+      <path d="M0 80L29 50L52 70L77 43L123 82V103H0Z" fill="#273a5d" />
+    </g>
+    <g transform="translate(1084 76)">
+      <rect width="82" height="68" fill="url(#landscape-b)" stroke="#8dcde8" stroke-opacity="0.34" />
+      <path d="M0 53L20 32L37 47L53 27L82 54V68H0Z" fill="#26395b" />
     </g>
   </g>
 
-  <text x="72" y="380" fill="#62708e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" letter-spacing="1.4">LUCIA-IMAGE / PERSONAL · SELF-HOSTED · EDGE-FIRST</text>
+  <path d="M0 356C220 352 368 337 516 296C651 259 727 306 842 281C973 252 1060 209 1200 121" fill="none" stroke="#f04448" stroke-width="2" />
+  <path d="M0 372C232 368 390 354 544 314C682 278 783 315 897 286C1021 254 1110 209 1200 166" fill="none" stroke="#f04448" stroke-opacity="0.3" />
+
+  <g id="origami-crane" transform="translate(582 300)">
+    <path d="M0 20L45 0L31 20L55 35L25 29L10 52L12 29Z" fill="#78d7f3" />
+    <path d="M12 29L31 20L25 29Z" fill="#d6f4ff" opacity="0.88" />
+    <path d="M31 20L45 0L38 27Z" fill="#46a9d1" />
+  </g>
+  <g id="small-crane" transform="translate(1114 42) scale(.56)">
+    <path d="M0 20L45 0L31 20L55 35L25 29L10 52L12 29Z" fill="#78d7f3" />
+    <path d="M12 29L31 20L25 29Z" fill="#d6f4ff" opacity="0.82" />
+  </g>
+
+  <rect x="1" y="1" width="1198" height="398" rx="23" fill="none" stroke="#78cce9" stroke-opacity="0.16" />
 </svg>
