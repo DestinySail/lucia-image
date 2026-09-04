@@ -1,0 +1,4 @@
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Preserve gallery scroll, Masonry, and thumbnail lifecycle contracts."}
+{"file":".trellis/spec/frontend/image-organization-contract.md","reason":"Collection membership and visibility cross API, index, store, and UI."}
+{"file":".trellis/spec/frontend/image-access-contract.md","reason":"Protected media must remain authenticated, lazy, and cache-safe."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"The fix spans R2 metadata, index projection, API, Pinia, and Vue."}

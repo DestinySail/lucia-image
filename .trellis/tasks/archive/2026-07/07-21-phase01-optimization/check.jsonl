@@ -1,0 +1,5 @@
+{"file": "OPTIMIZATION-PRD.md", "reason": "AC mapping for verification against Phase 0/1 deliverables"}
+{"file": ".trellis/spec/frontend/image-access-contract.md", "reason": "Verify purge and private/public read rules after changes"}
+{"file": ".trellis/spec/frontend/share-link-contract.md", "reason": "Regression check for share token access"}
+{"file": ".trellis/spec/frontend/image-organization-contract.md", "reason": "Regression check for collection visibility cascade"}
+{"file": ".trellis/spec/guides/quality-guidelines.md", "reason": "pnpm check / test quality bar"}

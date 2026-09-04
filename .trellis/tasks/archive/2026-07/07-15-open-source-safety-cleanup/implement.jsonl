@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Keep config/docs changes minimal and consistent with project quality bar"}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Root config and scripts placement conventions"}

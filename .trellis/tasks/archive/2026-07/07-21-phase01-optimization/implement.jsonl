@@ -1,0 +1,6 @@
+{"file": "OPTIMIZATION-PRD.md", "reason": "Source ROI scope and acceptance for Phase 0/1 work"}
+{"file": ".trellis/spec/frontend/image-access-contract.md", "reason": "Visibility, cache, and read ACL contracts when changing purge/auth"}
+{"file": ".trellis/spec/frontend/share-link-contract.md", "reason": "Unlisted share token behavior must stay intact"}
+{"file": ".trellis/spec/frontend/image-organization-contract.md", "reason": "Collections visibility coupling when purging on collection patch"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Session/token and store patterns for upload concurrency and sessionStorage docs"}
+{"file": ".trellis/spec/guides/quality-guidelines.md", "reason": "Test and check expectations for new unit tests"}

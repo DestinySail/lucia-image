@@ -1,0 +1,30 @@
+{
+  "id": "private-gallery-management",
+  "name": "private-gallery-management",
+  "title": "私人图库收藏管理与分享",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": "Single-user collection organization, visibility, and revocable sharing",
+  "package": null,
+  "priority": "P2",
+  "creator": "solaeter7",
+  "assignee": "solaeter7",
+  "createdAt": "2026-07-14",
+  "completedAt": "2026-07-14",
+  "branch": null,
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "07-14-image-visibility",
+    "07-14-revocable-share-links",
+    "07-14-collection-organization"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

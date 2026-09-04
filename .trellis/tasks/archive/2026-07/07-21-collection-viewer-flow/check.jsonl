@@ -1,0 +1,3 @@
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Verify pagination and Masonry behavior did not regress."}
+{"file":".trellis/spec/frontend/image-organization-contract.md","reason":"Verify collection updates remain sequential and visibility-safe."}
+{"file":".trellis/spec/frontend/image-access-contract.md","reason":"Verify mixed viewer navigation does not leak or prefetch protected media."}

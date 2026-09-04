@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="460" viewBox="0 0 1200 460" role="img" aria-labelledby="title desc">
+  <title id="title">Lucia Image 上传与分享流程</title>
+  <desc id="desc">浏览器生成缩略图，Pages Functions 校验上传，Workers AI 生成中文标签，R2 保存原图、缩略图和元数据，最后通过边缘缓存提供浏览和分享。</desc>
+
+  <defs>
+    <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#090e1d" />
+      <stop offset="1" stop-color="#111c34" />
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10Z" fill="#6f93bd" />
+    </marker>
+  </defs>
+
+  <rect width="1200" height="460" rx="28" fill="url(#panel)" />
+  <text x="60" y="60" fill="#f7fbff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="32" font-weight="700">一张图片，走过五个清晰的步骤</text>
+  <text x="60" y="92" fill="#7e8ba8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="16">原图保真，缩略图负责浏览，AI 标签负责找回。</text>
+
+  <path d="M190 225H270" fill="none" stroke="#6f93bd" stroke-width="2" marker-end="url(#arrow)" />
+  <path d="M470 225H540" fill="none" stroke="#6f93bd" stroke-width="2" marker-end="url(#arrow)" />
+  <path d="M740 225H810" fill="none" stroke="#6f93bd" stroke-width="2" marker-end="url(#arrow)" />
+  <path d="M1010 225H1070" fill="none" stroke="#6f93bd" stroke-width="2" marker-end="url(#arrow)" />
+
+  <g id="browser" transform="translate(60 145)">
+    <rect width="130" height="160" rx="20" fill="#f7fbff" fill-opacity="0.055" stroke="#f7fbff" stroke-opacity="0.13" />
+    <rect x="23" y="28" width="84" height="66" rx="9" fill="#8fd3ff" fill-opacity="0.14" stroke="#8fd3ff" stroke-opacity="0.42" />
+    <circle cx="83" cy="48" r="11" fill="#dff6ff" fill-opacity="0.72" />
+    <path d="M23 80L50 56L66 70L82 56L107 80V94H23Z" fill="#77b9dc" fill-opacity="0.66" />
+    <text x="65" y="122" text-anchor="middle" fill="#f3f8ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="17" font-weight="650">选择图片</text>
+    <text x="65" y="145" text-anchor="middle" fill="#7e8ba8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">≤ 25 MB</text>
+  </g>
+
+  <g id="thumbnail" transform="translate(270 145)">
+    <rect width="200" height="160" rx="20" fill="#f7fbff" fill-opacity="0.055" stroke="#f7fbff" stroke-opacity="0.13" />
+    <g transform="translate(26 27)">
+      <rect width="64" height="78" rx="8" fill="#d58b9c" opacity="0.7" />
+      <path d="M0 61L21 35L34 50L47 29L64 52V78H0Z" fill="#263663" opacity="0.76" />
+    </g>
+    <path d="M99 66H118" stroke="#8fd3ff" stroke-width="2" marker-end="url(#arrow)" />
+    <g transform="translate(128 39)">
+      <rect width="46" height="57" rx="7" fill="#78bdd9" opacity="0.72" />
+      <path d="M0 45L15 26L24 36L34 22L46 38V57H0Z" fill="#1c3c62" opacity="0.76" />
+    </g>
+    <text x="100" y="112" text-anchor="middle" fill="#8fa0ba" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">ORIGINAL → 720PX JPEG</text>
+    <text x="100" y="137" text-anchor="middle" fill="#f3f8ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="17" font-weight="650">浏览器生成缩略图</text>
+  </g>
+
+  <g id="functions" transform="translate(540 145)">
+    <rect width="200" height="160" rx="20" fill="#8fd3ff" fill-opacity="0.07" stroke="#8fd3ff" stroke-opacity="0.26" />
+    <circle cx="100" cy="59" r="30" fill="none" stroke="#8fd3ff" stroke-width="2" />
+    <path d="M89 61L97 69L113 48" fill="none" stroke="#bfeaff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="100" y="116" text-anchor="middle" fill="#f3f8ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="17" font-weight="650">Pages Functions</text>
+    <text x="100" y="139" text-anchor="middle" fill="#7e8ba8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="13">认证 · 校验 · 编排</text>
+  </g>
+
+  <g id="cloud" transform="translate(810 125)">
+    <rect width="200" height="200" rx="20" fill="#f7fbff" fill-opacity="0.055" stroke="#f7fbff" stroke-opacity="0.13" />
+    <g transform="translate(22 25)">
+      <rect width="156" height="63" rx="14" fill="#8fd3ff" fill-opacity="0.09" stroke="#8fd3ff" stroke-opacity="0.26" />
+      <path d="M26 32L31 22L36 32L46 37L36 42L31 52L26 42L16 37Z" fill="#8fd3ff" />
+      <text x="56" y="32" fill="#eef9ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="16" font-weight="650">Workers AI</text>
+      <text x="56" y="51" fill="#8fa0ba" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="12">生成中文标签</text>
+    </g>
+    <g transform="translate(22 108)">
+      <rect width="156" height="63" rx="14" fill="#f7fbff" fill-opacity="0.05" stroke="#f7fbff" stroke-opacity="0.14" />
+      <path d="M19 20C19 13 43 13 43 20V43C43 50 19 50 19 43Z" fill="none" stroke="#bfeaff" stroke-width="2" />
+      <path d="M19 20C19 27 43 27 43 20M19 31C19 38 43 38 43 31" fill="none" stroke="#bfeaff" stroke-width="2" />
+      <text x="56" y="31" fill="#eef9ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="16" font-weight="650">Cloudflare R2</text>
+      <text x="56" y="50" fill="#8fa0ba" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="12">原图 · 缩略图 · 元数据</text>
+    </g>
+  </g>
+
+  <g id="share" transform="translate(1070 145)">
+    <rect width="70" height="160" rx="20" fill="#f7fbff" fill-opacity="0.055" stroke="#f7fbff" stroke-opacity="0.13" />
+    <circle cx="35" cy="47" r="18" fill="#8fd3ff" fill-opacity="0.12" />
+    <path d="M29 48L35 54L44 41M24 77H46M24 88H42" fill="none" stroke="#bfeaff" stroke-width="2" stroke-linecap="round" />
+    <text x="35" y="119" text-anchor="middle" fill="#f3f8ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="15" font-weight="650">浏览</text>
+    <text x="35" y="141" text-anchor="middle" fill="#8fa0ba" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="13">分享</text>
+  </g>
+
+  <g transform="translate(60 375)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">
+    <text fill="#5f6f8d">OUTPUT</text>
+    <rect x="68" y="-17" width="150" height="28" rx="14" fill="#8fd3ff" fill-opacity="0.08" />
+    <text x="143" y="2" text-anchor="middle" fill="#a7dbf4">/api/thumb/:id</text>
+    <rect x="230" y="-17" width="140" height="28" rx="14" fill="#8fd3ff" fill-opacity="0.08" />
+    <text x="300" y="2" text-anchor="middle" fill="#a7dbf4">/api/raw/:id</text>
+    <rect x="382" y="-17" width="108" height="28" rx="14" fill="#8fd3ff" fill-opacity="0.08" />
+    <text x="436" y="2" text-anchor="middle" fill="#a7dbf4">/i/:id</text>
+    <text x="515" y="2" fill="#5f6f8d">边缘缓存 · 瀑布流 · 灯箱 · 标签搜索</text>
+  </g>
+</svg>

@@ -1,0 +1,15 @@
+node_modules/
+.wrangler/
+.dev.vars
+dist/
+*.log
+work/
+
+.tmp-*.png
+.tmp-*.jpg
+
+# Local Cloudflare / env overrides (do not commit)
+wrangler.toml
+.env
+.env.*
+!.env.example

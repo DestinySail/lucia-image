@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title desc">
+  <title id="title">Lucia Image</title>
+  <desc id="desc">面向个人的 Cloudflare 图床：上传图片、自动生成中文标签，并获得可分享的原图和页面链接。</desc>
+
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#070b18" />
+      <stop offset="0.58" stop-color="#0d1530" />
+      <stop offset="1" stop-color="#162342" />
+    </linearGradient>
+    <linearGradient id="photo-a" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5c7dd8" />
+      <stop offset="0.52" stop-color="#d6b8df" />
+      <stop offset="1" stop-color="#e86c78" />
+    </linearGradient>
+    <linearGradient id="photo-b" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#203c78" />
+      <stop offset="0.58" stop-color="#76c7e8" />
+      <stop offset="1" stop-color="#dff6ff" />
+    </linearGradient>
+    <clipPath id="photo-clip-a"><rect x="0" y="0" width="196" height="246" rx="20" /></clipPath>
+    <clipPath id="photo-clip-b"><rect x="0" y="0" width="174" height="208" rx="18" /></clipPath>
+  </defs>
+
+  <rect width="1200" height="420" rx="28" fill="url(#sky)" />
+  <path d="M0 330C180 285 320 367 503 326C680 287 812 214 1200 252V420H0Z" fill="#8fd3ff" opacity="0.045" />
+  <circle cx="1063" cy="63" r="72" fill="#eef9ff" opacity="0.06" />
+  <circle cx="1063" cy="63" r="51" fill="none" stroke="#bfeaff" stroke-width="1" opacity="0.18" />
+
+  <g fill="#dff6ff">
+    <circle cx="80" cy="63" r="2" opacity="0.82" />
+    <circle cx="410" cy="62" r="1.5" opacity="0.64" />
+    <circle cx="570" cy="95" r="2" opacity="0.72" />
+    <circle cx="1132" cy="171" r="1.5" opacity="0.68" />
+    <circle cx="1040" cy="350" r="2" opacity="0.72" />
+    <circle cx="690" cy="362" r="1.5" opacity="0.62" />
+  </g>
+  <g transform="translate(548 53)" fill="#8fd3ff">
+    <path d="M0 8L2.4 2.4L8 0L2.4-2.4L0-8L-2.4-2.4L-8 0L-2.4 2.4Z" opacity="0.9" />
+  </g>
+  <g transform="translate(1111 318)" fill="#8fd3ff">
+    <path d="M0 7L2 2L7 0L2-2L0-7L-2-2L-7 0L-2 2Z" opacity="0.72" />
+  </g>
+
+  <g id="title-block" transform="translate(72 64)">
+    <g transform="translate(0 0)">
+      <rect width="224" height="30" rx="15" fill="#8fd3ff" opacity="0.1" />
+      <circle cx="17" cy="15" r="4" fill="#8fd3ff" />
+      <text x="31" y="20" fill="#bfeaff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" letter-spacing="1.6">PERSONAL IMAGE HOST</text>
+    </g>
+
+    <text x="0" y="116" fill="#f7fbff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="72" font-weight="760" letter-spacing="-2">Lucia Image</text>
+    <text x="2" y="163" fill="#d9e3f2" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="24" font-weight="500">把喜欢的图片，安静地放进自己的云端。</text>
+    <text x="2" y="198" fill="#8797b5" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="17">Cloudflare Pages · R2 · Workers AI</text>
+
+    <g transform="translate(2 246)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" letter-spacing="0.6">
+      <g>
+        <rect width="104" height="34" rx="17" fill="#f7fbff" opacity="0.08" stroke="#f7fbff" stroke-opacity="0.12" />
+        <text x="52" y="22" fill="#eaf4ff" text-anchor="middle">01 UPLOAD</text>
+      </g>
+      <path d="M116 17H150" stroke="#8fd3ff" stroke-opacity="0.45" />
+      <circle cx="150" cy="17" r="2.5" fill="#8fd3ff" />
+      <g transform="translate(162 0)">
+        <rect width="112" height="34" rx="17" fill="#8fd3ff" opacity="0.11" stroke="#8fd3ff" stroke-opacity="0.24" />
+        <text x="56" y="22" fill="#bfeaff" text-anchor="middle">02 AI TAGS</text>
+      </g>
+      <path d="M286 17H320" stroke="#8fd3ff" stroke-opacity="0.45" />
+      <circle cx="320" cy="17" r="2.5" fill="#8fd3ff" />
+      <g transform="translate(332 0)">
+        <rect width="104" height="34" rx="17" fill="#f7fbff" opacity="0.08" stroke="#f7fbff" stroke-opacity="0.12" />
+        <text x="52" y="22" fill="#eaf4ff" text-anchor="middle">03 SHARE</text>
+      </g>
+    </g>
+  </g>
+
+  <g id="project-proof" transform="translate(694 60)">
+    <g transform="translate(184 36) rotate(7)">
+      <rect x="8" y="9" width="174" height="208" rx="20" fill="#02050d" opacity="0.35" />
+      <g clip-path="url(#photo-clip-b)">
+        <rect width="174" height="208" fill="url(#photo-b)" />
+        <circle cx="126" cy="45" r="30" fill="#f7fbff" opacity="0.68" />
+        <path d="M-8 165L39 96L77 143L113 88L184 181V220H-8Z" fill="#142a55" opacity="0.72" />
+        <path d="M-8 179L52 125L87 163L127 122L184 176V220H-8Z" fill="#eef9ff" opacity="0.38" />
+      </g>
+      <rect width="174" height="208" rx="18" fill="none" stroke="#dff6ff" stroke-opacity="0.25" />
+    </g>
+
+    <g transform="translate(20 48) rotate(-5)">
+      <rect x="9" y="10" width="196" height="246" rx="22" fill="#02050d" opacity="0.4" />
+      <g clip-path="url(#photo-clip-a)">
+        <rect width="196" height="246" fill="url(#photo-a)" />
+        <circle cx="48" cy="48" r="31" fill="#f8e8ed" opacity="0.7" />
+        <path d="M-10 188L48 101L91 164L132 91L210 196V260H-10Z" fill="#1e2751" opacity="0.64" />
+        <path d="M-10 205L60 143L103 190L147 145L210 204V260H-10Z" fill="#f9d8e2" opacity="0.42" />
+        <path d="M125-6C112 45 130 81 201 104" fill="none" stroke="#ff6572" stroke-width="10" opacity="0.72" />
+      </g>
+      <rect width="196" height="246" rx="20" fill="none" stroke="#f7fbff" stroke-opacity="0.28" />
+    </g>
+
+    <g transform="translate(218 244)">
+      <rect width="202" height="43" rx="21.5" fill="#0b1225" stroke="#8fd3ff" stroke-opacity="0.3" />
+      <circle cx="24" cy="21.5" r="6" fill="#8fd3ff" />
+      <text x="40" y="27" fill="#e6f6ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="15">夜景 · 月亮 · 插画</text>
+    </g>
+
+    <g transform="translate(245 4)">
+      <path d="M0 18L44 0L29 17L45 30L19 23L7 38L9 22Z" fill="#bfeaff" opacity="0.88" />
+      <path d="M9 22L29 17" stroke="#30598f" stroke-width="1.5" opacity="0.7" />
+    </g>
+  </g>
+
+  <text x="72" y="380" fill="#62708e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" letter-spacing="1.4">LUCIA-IMAGE / PERSONAL · SELF-HOSTED · EDGE-FIRST</text>
+</svg>

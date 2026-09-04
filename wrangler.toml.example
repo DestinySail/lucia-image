@@ -1,0 +1,20 @@
+name = "lucia-image"
+compatibility_date = "2026-07-02"
+pages_build_output_dir = "dist"
+
+# Copy to wrangler.toml and fill in your own R2 bucket.
+# Do NOT set remote = true against someone else's production resources.
+[[r2_buckets]]
+binding = "IMAGE_BUCKET"
+bucket_name = "your-r2-bucket"
+# preview_bucket_name = "your-r2-bucket"
+# remote = true   # only when you explicitly want Cloudflare remote R2
+
+[ai]
+binding = "AI"
+# remote = true   # only when you explicitly want Workers AI remote
+
+# Secrets / vars (prefer Cloudflare Dashboard or .dev.vars; do not commit real values):
+# ADMIN_PASSWORD = "..."
+# Optional: bump to revoke all signed admin tokens without changing the password
+# ADMIN_TOKEN_VERSION = "1"
