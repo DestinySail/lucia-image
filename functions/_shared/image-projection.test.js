@@ -50,6 +50,8 @@ test("projectImage applies safe historical metadata defaults", () => {
 test("isImageIndex rejects legacy entries missing collection and access fields", () => {
   const item = projectImage({
     id: "image-1",
+    name: "photo.jpg",
+    uploadedAt: "2026-07-21T00:00:00.000Z",
     collectionIds: [],
     visibility: "private",
     hidden: false,
@@ -61,4 +63,30 @@ test("isImageIndex rejects legacy entries missing collection and access fields",
   assert.equal(isImageIndex([{ ...item, collectionIds: [null] }]), false);
   assert.equal(isImageIndex([{ ...item, visibility: "legacy" }]), false);
   assert.equal(isImageIndex([{ ...item, hidden: 0 }]), false);
+});
+
+test("projectImage coerces name and uploadedAt to strings for legacy metadata", () => {
+  const legacy = projectImage({ id: "legacy" });
+
+  assert.equal(legacy.name, "");
+  assert.equal(legacy.uploadedAt, "");
+  assert.equal(projectImage({ id: "x", name: 7 }).name, "7");
+  assert.equal(typeof projectImage({ id: "x", uploadedAt: 0 }).uploadedAt, "string");
+});
+
+test("isImageIndex rejects entries whose name/uploadedAt are not strings", () => {
+  const item = projectImage({
+    id: "image-1",
+    name: "photo.jpg",
+    uploadedAt: "2026-07-21T00:00:00.000Z",
+    collectionIds: [],
+    visibility: "private",
+    hidden: false,
+  });
+
+  assert.equal(isImageIndex([item]), true);
+  assert.equal(isImageIndex([{ ...item, name: undefined }]), false);
+  assert.equal(isImageIndex([{ ...item, name: 42 }]), false);
+  assert.equal(isImageIndex([{ ...item, uploadedAt: undefined }]), false);
+  assert.equal(isImageIndex([{ ...item, uploadedAt: 0 }]), false);
 });

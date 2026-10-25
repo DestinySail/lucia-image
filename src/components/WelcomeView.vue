@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, shallowRef, useTemplateRef } from "vue";
-import gsap from "gsap";
 import { ChevronRightIcon } from "@lucide/vue";
+
+type GsapInstance = typeof import("gsap").default;
+type GsapTimeline = ReturnType<GsapInstance["timeline"]>;
+type GsapContext = ReturnType<GsapInstance["context"]>;
 
 const emit = defineEmits<{ enterGallery: [] }>();
 /** 手写结束后启动落地页原生动画 */
@@ -23,8 +26,11 @@ const TEXT_Y = 108;
 const CLIP_Y = -24;
 const CLIP_H = 220;
 
-let timeline: gsap.core.Timeline | null = null;
-let ctx: gsap.Context | null = null;
+/** gsap 只在真的要跑动画时才加载：落地页首屏不再为它付首包体积（prefers-reduced-motion 时完全不加载）。 */
+let gsapInstance: GsapInstance | null = null;
+let disposed = false;
+let timeline: GsapTimeline | null = null;
+let ctx: GsapContext | null = null;
 
 function enterGallery() {
   emit("enterGallery");
@@ -36,16 +42,24 @@ function prefersReducedMotion() {
 
 function revealLanding() {
   landingReady.value = true;
-  if (overlayRef.value) {
-    gsap.to(overlayRef.value, {
-      autoAlpha: 0,
-      duration: prefersReducedMotion() ? 0.01 : 0.9,
-      ease: "power2.inOut",
-      onStart: () => {
-        if (overlayRef.value) overlayRef.value.style.pointerEvents = "none";
-      },
-    });
+  const overlay = overlayRef.value;
+  if (!overlay) return;
+  const gsap = gsapInstance;
+  if (!gsap) {
+    // 未加载 gsap（reduced-motion 或加载失败）：直接给最终态，不播任何动画
+    overlay.style.opacity = "0";
+    overlay.style.visibility = "hidden";
+    overlay.style.pointerEvents = "none";
+    return;
   }
+  gsap.to(overlay, {
+    autoAlpha: 0,
+    duration: prefersReducedMotion() ? 0.01 : 0.9,
+    ease: "power2.inOut",
+    onStart: () => {
+      if (overlayRef.value) overlayRef.value.style.pointerEvents = "none";
+    },
+  });
 }
 
 function penYAt(progress: number, textH: number) {
@@ -74,7 +88,7 @@ function measureTextWidth(): number {
   }
 }
 
-function runHandwritingIntro() {
+function runHandwritingIntro(gsap: GsapInstance) {
   const overlay = overlayRef.value;
   const svg = writeSvgRef.value;
   const textEl = writeTextRef.value;
@@ -189,6 +203,11 @@ function runHandwritingIntro() {
 }
 
 onMounted(async () => {
+  const reducedMotion = prefersReducedMotion();
+  // 与字体/首帧等待并行拉起 gsap chunk：动画开始时机不比改动前晚。
+  // reduced-motion 时不加载（下面直接给最终态）。
+  const gsapImport = reducedMotion ? null : import("gsap");
+
   await nextTick();
   try {
     await document.fonts.ready;
@@ -198,8 +217,9 @@ onMounted(async () => {
   await new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
+  if (disposed) return;
 
-  if (prefersReducedMotion()) {
+  if (reducedMotion || !gsapImport) {
     const clipRect = clipRectRef.value;
     if (clipRect) {
       clipRect.setAttribute("x", "-12");
@@ -207,18 +227,34 @@ onMounted(async () => {
       clipRect.setAttribute("height", String(CLIP_H));
       clipRect.setAttribute("width", "999");
     }
-    if (writeSubRef.value) gsap.set(writeSubRef.value, { autoAlpha: 1 });
+    const sub = writeSubRef.value;
+    if (sub) {
+      // 等价于 gsap.set(sub, { autoAlpha: 1 })，但不加载 gsap
+      sub.style.opacity = "1";
+      sub.style.visibility = "inherit";
+    }
     revealLanding();
     return;
   }
-  runHandwritingIntro();
+
+  try {
+    const { default: gsap } = await gsapImport;
+    if (disposed) return;
+    gsapInstance = gsap;
+    runHandwritingIntro(gsap);
+  } catch {
+    // gsap 加载失败也不要把用户留在黑色遮罩上
+    revealLanding();
+  }
 });
 
 onUnmounted(() => {
+  disposed = true;
   timeline?.kill();
   timeline = null;
   ctx?.revert();
   ctx = null;
+  gsapInstance = null;
 });
 </script>
 
@@ -300,8 +336,23 @@ onUnmounted(() => {
 
     <div class="landing-bg" aria-hidden="true">
       <picture class="landing-picture landing-slides">
+        <!-- 切换逻辑与断点保持原样：≤640px 走移动图，>640px 走桌面图；只换了候选格式与宽度档位 -->
+        <source
+          media="(max-width: 640px)"
+          type="image/avif"
+          srcset="/bg-mobile-720.avif 720w, /bg-mobile.avif 1080w"
+          sizes="100vw"
+        >
+        <source
+          media="(max-width: 640px)"
+          type="image/webp"
+          srcset="/bg-mobile-720.webp 720w, /bg-mobile.webp 1080w"
+          sizes="100vw"
+        >
         <source media="(max-width: 640px)" srcset="/bg-mobile.jpg">
-        <img src="/bg.jpg" alt="" class="landing-img">
+        <source type="image/avif" srcset="/bg-1280.avif 1280w, /bg.avif 1920w" sizes="100vw">
+        <source type="image/webp" srcset="/bg-1280.webp 1280w, /bg.webp 1920w" sizes="100vw">
+        <img src="/bg.jpg" alt="" class="landing-img" fetchpriority="high" decoding="async">
       </picture>
     </div>
 

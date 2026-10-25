@@ -3,3 +3,26 @@
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
   Permissions-Policy: camera=(), geolocation=(), microphone=()
+
+# Vite 产物文件名带内容 hash，可以长期缓存；HTML 仍走 /* 的默认策略。
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# 落地页与星空背景图（public/ 根目录，文件名**不带**内容 hash）。
+# 不能 immutable：同一个 URL 换了内容时，回访用户会被旧副本挡住。
+# 先用一周；改图时改名（例如 bg.v2.webp）或部署后手动 purge。
+/*.avif
+  Cache-Control: public, max-age=604800
+
+/*.webp
+  Cache-Control: public, max-age=604800
+
+/bg.jpg
+  Cache-Control: public, max-age=604800
+
+/bg-mobile.jpg
+  Cache-Control: public, max-age=604800
+
+/starfield-bg.jpg
+  Cache-Control: public, max-age=604800
+

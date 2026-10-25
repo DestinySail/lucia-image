@@ -1,5 +1,3 @@
-@import url("https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap");
-@import url("https://fonts.googleapis.com/css2?family=Pacifico&display=swap");
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn-vue/tailwind.css";
@@ -148,6 +146,14 @@
     color: inherit;
     text-decoration: none;
   }
+
+  /* 键盘焦点基线（WCAG 2.4.7）：手写按钮 .galaxy-tag / .tile-hide / .tile-delete /
+     .tile-tags button / .link-copy-btn / .back-top-btn 都没有自己的 outline，
+     统一走这一条；shadcn 组件的 focus-visible:ring-* 工具类仍会覆盖它。 */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
 }
 
 .app-shell {
@@ -176,8 +182,24 @@
   z-index: -1;
   background:
     linear-gradient(180deg, rgba(4, 8, 20, 0.42) 0%, rgba(6, 10, 24, 0.62) 45%, rgba(4, 7, 18, 0.78) 100%),
-    url("/starfield-bg.jpg") center / cover no-repeat fixed;
+    image-set(
+      url("/starfield-bg.avif") type("image/avif"),
+      url("/starfield-bg.webp") type("image/webp"),
+      url("/starfield-bg.jpg") type("image/jpeg")
+    ) center / cover no-repeat fixed;
   pointer-events: none;
+}
+
+/* 不支持 image-set() / type() 的浏览器兜底回 JPEG。
+   写成 @supports 而不是同一规则里的两条 background：压缩器会把同选择器的两条
+   background 合并成一条（只留前缀变体），兜底就丢了。渐变、position / size /
+   repeat / attachment 与上面那条逐字一致，视觉不变。 */
+@supports not (background-image: image-set(url("/starfield-bg.jpg") type("image/jpeg"))) {
+  .starfield-bg {
+    background:
+      linear-gradient(180deg, rgba(4, 8, 20, 0.42) 0%, rgba(6, 10, 24, 0.62) 45%, rgba(4, 7, 18, 0.78) 100%),
+      url("/starfield-bg.jpg") center / cover no-repeat fixed;
+  }
 }
 
 .workspace {
@@ -1182,6 +1204,38 @@ img.selected-art {
   transform: translateY(0);
 }
 
+/* FE-1: 键盘 Tab 到覆盖层里的按钮时，先把覆盖层揭示出来（WCAG 2.4.7 / 2.4.11）。
+   隐藏态下覆盖层及其子按钮都不可命中（pointer-events 会从 .tile-overlay 的 none 继承下去），
+   只有 hover / focus-within 真正揭示时才把指针事件交还给按钮。 */
+.tile-shell:focus-within .tile-overlay {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.tile-shell:hover .tile-hide,
+.tile-shell:hover .tile-delete,
+.tile-shell:hover .tile-tags button,
+.tile-shell:focus-within .tile-hide,
+.tile-shell:focus-within .tile-delete,
+.tile-shell:focus-within .tile-tags button {
+  pointer-events: auto;
+}
+
+/* FE-1: 触屏没有 hover，无法用 hover 揭示 → 常驻显示一层半透明操作区，
+   避免"看不见但能点"（覆盖层本身仍是 pointer-events:none，图片区域照旧可点开灯箱）。 */
+@media (hover: none) {
+  .tile-overlay {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .tile-hide,
+  .tile-delete,
+  .tile-tags button {
+    pointer-events: auto;
+  }
+}
+
 .tile-overlay-row {
   display: flex;
   align-items: center;
@@ -1212,7 +1266,6 @@ img.selected-art {
   background: rgba(255, 255, 255, 0.12);
   color: var(--app-ink);
   cursor: pointer;
-  pointer-events: auto;
   transition: background 140ms ease;
 }
 
@@ -1265,7 +1318,6 @@ img.selected-art {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
-  pointer-events: auto;
   transition: background 140ms ease, border-color 140ms ease;
   backdrop-filter: blur(4px);
 }

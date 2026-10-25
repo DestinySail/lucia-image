@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { purgeImageCaches, thumbnailCacheVersion } from "./cache.js";
+import { imageCacheKey, purgeImageCaches, thumbnailCacheVersion } from "./cache.js";
 
 const originalCaches = globalThis.caches;
 
@@ -14,6 +14,44 @@ test("thumbnailCacheVersion prefers thumbnailSize, then uploadedAt, then id", ()
   assert.equal(thumbnailCacheVersion({ uploadedAt: "2020-01-01", id: "i" }), "2020-01-01");
   assert.equal(thumbnailCacheVersion({ id: "abc" }), "abc");
   assert.equal(thumbnailCacheVersion({}), "");
+});
+
+test("imageCacheKey drops every query so one image owns one entry per kind (C6)", () => {
+  // 线上实测：对公开图请求随机 ?v=<guid> 返回 200 且是独立 URL —— 键空间不闭合。
+  const variants = [
+    "https://example.com/api/raw/img-1",
+    "https://example.com/api/raw/img-1?v=abc",
+    `https://example.com/api/raw/img-1?v=${crypto.randomUUID()}`,
+    "https://example.com/api/raw/img-1?foo=1&v=2",
+    "https://example.com/api/raw/img-1?share=deadbeef#fragment",
+  ];
+
+  for (const kind of ["raw", "thumb"]) {
+    const keys = variants.map((url) => imageCacheKey(new Request(url.replace("/raw/", `/${kind}/`)), kind, "img-1").url);
+    assert.deepEqual(new Set(keys), new Set([`https://example.com/api/${kind}/img-1`]));
+  }
+});
+
+test("purgeImageCaches deletes the canonical keys imageCacheKey produces (C6)", async () => {
+  const deleted = [];
+  globalThis.caches = {
+    default: {
+      delete: async (request) => {
+        deleted.push(request.url);
+        return true;
+      },
+    },
+  };
+
+  const request = new Request(`https://example.com/api/thumb/img-9?v=${crypto.randomUUID()}`);
+  await purgeImageCaches(request, "img-9", { thumbnailVersion: "v7" });
+
+  for (const kind of ["raw", "thumb"]) {
+    assert.ok(
+      deleted.includes(imageCacheKey(request, kind, "img-9").url),
+      `purge must delete the ${kind} entry the handlers read and write`,
+    );
+  }
 });
 
 test("purgeImageCaches deletes raw, thumb, and versioned thumb URLs", async () => {

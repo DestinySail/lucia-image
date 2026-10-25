@@ -22,8 +22,10 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "../composables/useToast";
 import { useImagesStore } from "../stores/images";
+import type { ImageMetadataPatch } from "../stores/images";
 import type { ImageCollection, ImageVisibility } from "../types";
 import { createCollectionAddPlan } from "../utils/collection-membership";
+import { normalizeTags, parseTagInput, splitTagInput, validateTags } from "../utils/tag-validation";
 import CollectionDialog from "./CollectionDialog.vue";
 import ConfirmActionDialog from "./ConfirmActionDialog.vue";
 
@@ -222,27 +224,20 @@ function toggleExactCollection(id: string) {
   if (collection) exactVisibility.value = collection.visibility;
 }
 
-function parseTags(value: string) {
-  const tags: string[] = [];
-  const seen = new Set<string>();
-  for (const entry of value.split(/[,，\n]/)) {
-    const tag = entry.trim();
-    const key = tag.toLocaleLowerCase();
-    if (!tag || seen.has(key)) continue;
-    seen.add(key);
-    tags.push(tag);
-  }
-  return tags;
-}
-
 async function saveEdits() {
   if (dialogPending.value) return;
   dialogPending.value = true;
   dialogError.value = "";
   try {
     if (singleImage.value) {
+      // 与后端 normalizeTags() 同一套上限（20 项 / 每项 30 字），超限不再靠 400 才知道。
+      const parsed = parseTagInput(exactTags.value);
+      if (!parsed.ok) {
+        dialogError.value = parsed.error;
+        return;
+      }
       const ok = await store.updateImageMetadata(singleImage.value.id, {
-        tags: parseTags(exactTags.value),
+        tags: parsed.tags,
         collectionIds: exactCollectionIds.value,
         visibility: exactVisibility.value,
       });
@@ -255,24 +250,28 @@ async function saveEdits() {
       return;
     }
 
-    const additions = parseTags(addTags.value);
-    const removals = new Set(parseTags(removeTags.value).map((tag) => tag.toLocaleLowerCase()));
-    const updates = selectedImages.value.map((image) => {
-      const tags = [...(image.tags || []).filter((tag) => !removals.has(tag.toLocaleLowerCase()))];
-      const tagKeys = new Set(tags.map((tag) => tag.toLocaleLowerCase()));
-      for (const tag of additions) {
-        const key = tag.toLocaleLowerCase();
-        if (!tagKeys.has(key)) tags.push(tag);
-        tagKeys.add(key);
+    const additions = parseTagInput(addTags.value);
+    if (!additions.ok) {
+      dialogError.value = additions.error;
+      return;
+    }
+    const removals = new Set(normalizeTags(splitTagInput(removeTags.value)).map((tag) => tag.toLocaleLowerCase()));
+    const updates: Array<{ id: string; patch: ImageMetadataPatch }> = [];
+    for (const image of selectedImages.value) {
+      const kept = (image.tags || []).filter((tag) => !removals.has(tag.toLocaleLowerCase()));
+      const validated = validateTags([...kept, ...additions.tags]);
+      if (!validated.ok) {
+        dialogError.value = `“${image.name}”：${validated.error}`;
+        return;
       }
-      return {
+      updates.push({
         id: image.id,
         patch: {
-          tags,
+          tags: validated.tags,
           ...(batchVisibility.value ? { visibility: batchVisibility.value } : {}),
         },
-      };
-    });
+      });
+    }
     const failed = await store.updateImagesSequential(updates);
     selectedIds.value = failed;
     if (!failed.length) {

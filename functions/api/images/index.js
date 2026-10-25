@@ -2,11 +2,15 @@ import { generateTags } from "../../_shared/tags.js";
 import { isAdmin } from "../../_shared/auth.js";
 import { imageVisibility } from "../../_shared/access.js";
 import { projectImage } from "../../_shared/image-projection.js";
+import { logError, logInfo, requestIdOf } from "../../_shared/log.js";
 import {
   INDEX_KEY,
   readIndex,
   writeIndex,
   rebuildIndex,
+  collectIndexItems,
+  settleIndexBuild,
+  inspectIndexDrift,
   patchIndexItem,
 } from "../../_shared/meta-index.js";
 
@@ -35,46 +39,117 @@ const extensionFor = (type) => ({
 
 // ponytail: 聚合索引。list = 1 次 R2 GET；无索引时 rebuild 并 await 写入。
 // 图片超过 1 万张时考虑换 D1。
-async function getImageList(env) {
-  let items = await readIndex(env);
-  if (!items) items = await rebuildIndex(env);
-  return items;
+// 返回 null = 重建被中止（C1：有 meta 读不出来），调用方必须报不可用而不是返回一份缺页列表。
+async function getImageList(env, requestId) {
+  const items = await readIndex(env);
+  if (items) return items;
+  try {
+    return await rebuildIndex(env);
+  } catch (error) {
+    logError("index_rebuild_failed", { requestId, message: "list index rebuild failed", error }, env);
+    return null;
+  }
 }
 
+// C2: 同一 isolate 内的索引提交串行化。前端批量上传本身是并发的（最多 3 个请求同时在飞），
+// 而每次 commit 都是"读整份索引 → 改 → 写整份"：不串行化时两条 commit 会互相抹掉对方的整批新图
+// （B-2 / B-21 的同族问题）。跨 isolate 仍需 CAS，那是 C3 的范围。
+let commitLock = Promise.resolve();
+
+async function withCommitLock(run) {
+  const previous = commitLock;
+  let release;
+  commitLock = new Promise((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await run();
+  } finally {
+    release();
+  }
+}
+
+// C2: commit 不复用 list 路径的在飞快照。
+// ①先等那个更早开始的重建落盘（否则它可能在我们之后写回不含本批新图的快照）；
+// ②索引失效时自己重新扫描（collectIndexItems 不共用 buildPromise）；
+// ③无论走哪条分支，最后都必须 merge 本批 items 并 writeIndex —— 否则新图永久不在索引里。
 async function commitIndexItems(env, newItems) {
-  let items = await readIndex(env);
-  if (!items) {
-    items = await rebuildIndex(env);
-    // rebuild 已包含本批刚写入的 meta，无需再写一次索引。
-  } else {
+  return withCommitLock(async () => {
+    await settleIndexBuild();
+    let items = await readIndex(env);
+    if (!items) {
+      items = await collectIndexItems(env);
+      if (!items) throw new Error("index rebuild aborted while committing new images");
+    }
     const ids = new Set(newItems.map((item) => item.id));
     items = [...newItems, ...items.filter((entry) => !ids.has(entry.id))];
     await writeIndex(env, items);
-  }
-  return items;
+    return items;
+  });
 }
+
+// C5: 只读漂移诊断。绝不触发重建 —— 诊断端点不应该顺手改写被诊断的对象。
+// 漂移定义只有一份：`inspectIndexDrift`（_shared/meta-index.js），/api/health 共用。
+async function verifyIndex(env, requestId) {
+  const drift = await inspectIndexDrift(env);
+  logInfo("index_verified", {
+    requestId,
+    ok: drift.ok,
+    indexCount: drift.indexCount,
+    metaCount: drift.metaCount,
+    missing: drift.missing.length,
+    extra: drift.extra.length,
+  }, env);
+  return json({
+    ok: drift.ok,
+    indexCount: drift.indexCount,
+    metaCount: drift.metaCount,
+    missing: drift.missing,
+    extra: drift.extra,
+    stamp: drift.stamp,
+  });
+}
+
+const DEFAULT_PAGE_SIZE = 24;
+const MAX_PAGE_SIZE = 100;
+
+// parseInt("abc") 是 NaN，NaN 会让 slice(0, NaN) 返回空页 + hasMore:false（客户端以为到底了）。
+const normalizeLimit = (value) => {
+  const parsed = Number.parseInt(value ?? "", 10);
+  if (!Number.isFinite(parsed)) return DEFAULT_PAGE_SIZE;
+  return Math.min(Math.max(parsed, 1), MAX_PAGE_SIZE);
+};
 
 export async function onRequestGet({ env, request }) {
   const url = new URL(request.url);
-  const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || "24"), 1), 100);
+  const requestId = requestIdOf(request);
+  const admin = await isAdmin(request, env);
+  // C5: verify=1 只对管理员生效。匿名请求忽略该参数、按普通列表返回，
+  // 不泄露"索引存在与否 / 漂移情况"这类存在性信息。
+  if (admin && url.searchParams.get("verify") === "1") return verifyIndex(env, requestId);
+
+  const limit = normalizeLimit(url.searchParams.get("limit"));
   const cursor = url.searchParams.get("cursor") || null;
   const search = (url.searchParams.get("search") || "").trim().toLocaleLowerCase();
   const collection = (url.searchParams.get("collection") || "").trim();
-  const admin = await isAdmin(request, env);
 
-  const items = await getImageList(env);
+  const items = await getImageList(env, requestId);
+  if (!items) return json({ error: "Image index unavailable" }, 503);
 
   const filtered = items.filter((item) =>
     (admin || imageVisibility(item) === "public") &&
     (!collection || item.collectionIds?.includes(collection)) &&
-    (!search || item.name.toLocaleLowerCase().includes(search) ||
-      item.tags?.some((tag) => tag.toLocaleLowerCase().includes(search))));
+    (!search || String(item.name ?? "").toLocaleLowerCase().includes(search) ||
+      item.tags?.some((tag) => String(tag).toLocaleLowerCase().includes(search))));
 
   const total = filtered.length;
   let startIndex = 0;
   if (cursor) {
     const cursorIndex = filtered.findIndex((item) => item.id === cursor);
-    if (cursorIndex !== -1) startIndex = cursorIndex + 1;
+    // 游标指向已不存在/已被过滤掉的图时不能静默回落第 1 页，否则客户端会重复插入首屏并一直 hasMore。
+    if (cursorIndex === -1) return json({ error: "Invalid cursor" }, 400);
+    startIndex = cursorIndex + 1;
   }
 
   const page = filtered.slice(startIndex, startIndex + limit);
@@ -87,6 +162,8 @@ export async function onRequestGet({ env, request }) {
 export async function onRequestPost({ request, env, waitUntil }) {
   if (!(await isAdmin(request, env))) return json({ error: "Unauthorized" }, 401);
 
+  const requestId = requestIdOf(request);
+  const startedAt = Date.now();
   const form = await request.formData();
   const parsed = parseUploadEntries(form);
   if (parsed.error) return json({ error: parsed.error }, 400);
@@ -98,11 +175,26 @@ export async function onRequestPost({ request, env, waitUntil }) {
     if (validation[index]) {
       return { clientId: entry.clientId, error: validation[index], status: 400 };
     }
+    const itemStartedAt = Date.now();
     try {
       const uploaded = await persistUpload(env, entry);
+      // D2: 单张成功（含耗时），配合下面的 upload_batch 汇总形成"批次 → 单张"的可下钻链路。
+      logInfo("upload_ok", {
+        requestId,
+        imageId: uploaded.pub.id,
+        clientId: entry.clientId,
+        bytes: uploaded.meta.size,
+        hasThumbnail: uploaded.meta.thumbnailKey !== null,
+        ms: Date.now() - itemStartedAt,
+      }, env);
       return { clientId: entry.clientId, ...uploaded };
-    } catch (e) {
-      console.error(`[POST /api/images] R2 write failed (${entry.clientId}): ${e?.message || e}`);
+    } catch (error) {
+      logError("upload_failed", {
+        requestId,
+        clientId: entry.clientId,
+        message: "R2 write failed",
+        error,
+      }, env);
       return { clientId: entry.clientId, error: "Upload failed", status: 500 };
     }
   }));
@@ -111,8 +203,13 @@ export async function onRequestPost({ request, env, waitUntil }) {
   if (succeeded.length) {
     try {
       await commitIndexItems(env, succeeded.map((result) => result.pub));
-    } catch (e) {
-      console.error(`[POST /api/images] commitIndex failed: ${e?.message || e}`);
+    } catch (error) {
+      logError("index_write_fail", {
+        requestId,
+        kind: "upload_commit",
+        count: succeeded.length,
+        error,
+      }, env);
       // Meta is the source of truth; the next GET rebuilds an invalidated index.
       await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
     }
@@ -125,6 +222,7 @@ export async function onRequestPost({ request, env, waitUntil }) {
           for (const result of tagged) {
             await fillTagsInBackground({
               env,
+              requestId,
               metaKey: result.metaKey,
               meta: result.meta,
               thumbnailBytes: result.thumbnailBytes,
@@ -135,6 +233,16 @@ export async function onRequestPost({ request, env, waitUntil }) {
       }
     }
   }
+
+  // D2: 每批一条汇总（失败项也计数），便于按 requestId 统计成功率。
+  logInfo("upload_batch", {
+    requestId,
+    batch: parsed.batch,
+    requested: parsed.entries.length,
+    succeeded: succeeded.length,
+    failed: settled.length - succeeded.length,
+    ms: Date.now() - startedAt,
+  }, env);
 
   if (!parsed.batch) {
     const result = settled[0];
@@ -276,7 +384,8 @@ async function persistUpload(env, entry) {
   };
 }
 
-async function fillTagsInBackground({ env, metaKey, meta, thumbnailBytes, thumbnailType }) {
+async function fillTagsInBackground({ env, requestId, metaKey, meta, thumbnailBytes, thumbnailType }) {
+  const startedAt = Date.now();
   try {
     const tags = await generateTags(env, thumbnailBytes, thumbnailType);
     if (!tags.length) return;
@@ -293,12 +402,26 @@ async function fillTagsInBackground({ env, metaKey, meta, thumbnailBytes, thumbn
     try {
       const patched = await patchIndexItem(env, meta.id, { tags });
       if (!patched) await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
-    } catch (e) {
-      console.error(`[POST /api/images] patchIndex after tags failed: ${e?.message || e}`);
+      // D2: 标签是异步产物，"标签到底产出了没有"线上只能靠这条事件判断。
+      logInfo("tag_ok", {
+        requestId,
+        imageId: meta.id,
+        tagCount: tags.length,
+        indexed: patched,
+        ms: Date.now() - startedAt,
+      }, env);
+    } catch (error) {
+      logError("index_write_fail", { requestId, kind: "tag_patch", imageId: meta.id, error }, env);
       await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
     }
-  } catch (e) {
-    console.error(`[POST /api/images] generateTags failed: ${e?.message || e}`);
+  } catch (error) {
+    // 只记名字与消息（sanitizeValue 的 Error 分支），模型输出已经在 tags.js 里截断过。
+    logError("tag_fail", {
+      requestId,
+      imageId: meta.id,
+      ms: Date.now() - startedAt,
+      error,
+    }, env);
   }
 }
 

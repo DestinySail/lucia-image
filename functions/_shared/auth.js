@@ -1,20 +1,37 @@
+import { logError, logWarn, requestIdOf } from "./log.js";
+
 const encoder = new TextEncoder();
 const TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 60_000;
 const MAX_LOGIN_ATTEMPTS = 5;
 
+/**
+ * Verify the admin password for a login attempt.
+ * Returns `{ ok, reason }` so callers can answer 429 (rate limited) separately from 401 (wrong password).
+ * `reason` is one of: "ok" | "invalid-credentials" | "rate-limited" | "unavailable".
+ */
 export async function authenticateAdmin(request, env) {
-  const expected = env.ADMIN_PASSWORD;
+  const expected = env?.ADMIN_PASSWORD;
   const actual = request.headers.get("x-admin-password");
-  if (typeof expected !== "string" || !expected || !actual) return false;
+  if (typeof expected !== "string" || !expected || !actual) return { ok: false, reason: "invalid-credentials" };
 
+  // ponytail: 没有限流存储时 fail-closed，但不能把"配置缺失"报成 429（那是"你太频繁了"，会误导客户端与告警）。
+  if (!env.IMAGE_BUCKET) return { ok: false, reason: "unavailable" };
+
+  let allowed;
   try {
-    if (!(await consumeLoginAttempt(request, env))) return false;
-  } catch {
-    return false;
+    allowed = await consumeLoginAttempt(request, env);
+  } catch (error) {
+    logError("auth_rate_store_unavailable", {
+      requestId: requestIdOf(request),
+      message: "login rate limit unavailable",
+      error,
+    }, env);
+    return { ok: false, reason: "unavailable" };
   }
-
-  return fixedHashEquals(expected, actual);
+  if (!allowed) return { ok: false, reason: "rate-limited" };
+  if (!(await fixedHashEquals(expected, actual))) return { ok: false, reason: "invalid-credentials" };
+  return { ok: true, reason: "ok" };
 }
 
 export async function createAdminToken(env) {
@@ -35,8 +52,25 @@ export async function isAdmin(request, env) {
 
 /** HMAC payload: optional ADMIN_TOKEN_VERSION makes all previous tokens invalid without changing the password. */
 export function tokenPayload(expiresAt, env) {
-  const version = typeof env?.ADMIN_TOKEN_VERSION === "string" ? env.ADMIN_TOKEN_VERSION.trim() : "";
+  const configured = env?.ADMIN_TOKEN_VERSION;
+  // ponytail: `ADMIN_TOKEN_VERSION = 1` in wrangler.toml must still revoke tokens; silently ignoring non-strings made
+  // emergency revocation a no-op. Normalize with String() and warn once per isolate so the misconfiguration is visible.
+  const version = normalizeTokenVersion(configured, env);
   return version ? `${version}.${expiresAt}` : String(expiresAt);
+}
+
+let warnedTokenVersionType = false;
+
+function normalizeTokenVersion(configured, env) {
+  if (configured === undefined || configured === null) return "";
+  if (typeof configured !== "string" && !warnedTokenVersionType) {
+    warnedTokenVersionType = true;
+    logWarn("token_version_normalized", {
+      message: `ADMIN_TOKEN_VERSION should be a string, received ${typeof configured}; normalizing with String()`,
+      receivedType: typeof configured,
+    }, env);
+  }
+  return String(configured).trim();
 }
 
 async function fixedHashEquals(leftValue, rightValue) {

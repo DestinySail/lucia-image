@@ -1,11 +1,22 @@
 import { defineStore } from "pinia";
 import type { ImageCollection, ImageItem, ImageVisibility } from "../types";
 import {
+  appendFailureMessage,
+  canAttemptAppend,
+  idleAppendRetry,
+  registerAppendFailure,
+  resetAppendRetry,
+} from "../utils/gallery-append-retry";
+import {
   canReuseGalleryList,
   mergeImagePage,
   releaseAuthenticatedThumbnails,
 } from "../utils/gallery-loading";
 import type { GalleryListDescriptor } from "../utils/gallery-loading";
+import { invalidCursorRecovery, isInvalidCursorFailure } from "../utils/gallery-load-errors";
+import { loginFailureMessage } from "../utils/login-error";
+import { validateTags } from "../utils/tag-validation";
+import { backfillSummaryMessage, shouldContinueBackfill } from "../utils/tag-backfill";
 
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const SUPPORTED_IMAGE_TYPES = new Set(["image/avif", "image/gif", "image/jpeg", "image/png", "image/webp"]);
@@ -60,10 +71,16 @@ export const useImagesStore = defineStore("images", {
     totalCount: 0,
     listDescriptor: null as GalleryListDescriptor | null,
     listStale: true,
+    /** FE-9：append 失败退避状态（连续失败次数 + 下次允许重试的时间戳）。 */
+    appendRetry: idleAppendRetry(),
   }),
   getters: {
     visibleImages(state): ImageItem[] {
       return state.images;
+    },
+    /** 连续失败达到上限，自动追加已暂停（视图用它避免误报“已全部加载”）。 */
+    appendPaused(state): boolean {
+      return state.appendRetry.exhausted;
     },
     selectedImage(state): ImageItem {
       return state.images.find((image) => image.id === state.selectedId) || state.images[0];
@@ -84,12 +101,19 @@ export const useImagesStore = defineStore("images", {
         headers: { "x-admin-password": password },
       });
 
+      // B-8 新契约：限流命中是 429 + Retry-After，不是"密码错误"。这里不动已有的登录态
+      // （限流不是对凭据的判定），只把"过 N 秒再来"讲清楚。
+      if (response.status === 429) {
+        this.message = loginFailureMessage(429, response.headers.get("retry-after"));
+        return;
+      }
+
       const data = response.ok ? await response.json() : null;
       if (!data?.token) {
         sessionStorage.removeItem(SESSION_TOKEN_KEY);
         this.adminToken = "";
         this.isAuthenticated = false;
-        this.message = "密码不正确。";
+        this.message = loginFailureMessage(response.status, response.headers.get("retry-after"));
         return;
       }
 
@@ -149,6 +173,9 @@ export const useImagesStore = defineStore("images", {
         if (preferredId) this.selectedId = preferredId;
         return;
       }
+      // FE-9：失败退避窗口内（或连续失败已到上限）不再发 append 请求，
+      // 避免触底时静默地反复重试同一个坏请求。
+      if (append && !canAttemptAppend(this.appendRetry, Date.now())) return;
 
       this.loading = true;
       try {
@@ -166,6 +193,16 @@ export const useImagesStore = defineStore("images", {
           this.logout();
           return;
         }
+        // B-15 新契约：cursor 指向的图已被删除/过滤 → 列表快照过期，不是网络故障。
+        // 已加载的页仍然有效，所以不自动重载第 1 页（会替换内容并拽回顶部），只提示刷新。
+        if (isInvalidCursorFailure(response.status, data.error)) {
+          const recovery = invalidCursorRecovery();
+          this.listStale = recovery.listStale;
+          this.hasMoreImages = recovery.hasMoreImages;
+          this.appendRetry = recovery.appendRetry;
+          this.message = recovery.message;
+          return;
+        }
         if (!response.ok || !Array.isArray(data.images)) throw new Error(data.error || "Load failed");
 
         if (!append) {
@@ -175,6 +212,8 @@ export const useImagesStore = defineStore("images", {
         }
         this.images = mergeImagePage(this.images, data.images, append);
         this.listStale = false;
+        // 成功拿到一页就恢复自动追加（也把失败退避清零）。
+        this.appendRetry = resetAppendRetry();
 
         this.nextCursor = data.cursor;
         this.hasMoreImages = data.hasMore;
@@ -194,11 +233,18 @@ export const useImagesStore = defineStore("images", {
         }
       } catch {
         if (!append) {
+          this.appendRetry = resetAppendRetry();
           releaseAuthenticatedThumbnails(this.images);
           this.images = [];
           this.selectedId = preferredId || "";
           this.listStale = true;
           this.message = "图片加载失败，请稍后重试。";
+        } else {
+          // FE-9：append 失败不再静默——退避 + 中文提示；连续失败到上限时暂停自动追加，
+          // 等用户刷新列表（一次成功的整页加载会恢复 hasMore）。
+          this.appendRetry = registerAppendFailure(this.appendRetry, Date.now());
+          this.hasMoreImages = !this.appendRetry.exhausted && this.hasMoreImages;
+          this.message = appendFailureMessage(this.appendRetry);
         }
       } finally {
         this.loading = false;
@@ -209,6 +255,7 @@ export const useImagesStore = defineStore("images", {
 
       this.message = "正在给旧图片补标签。";
       let totalUpdated = 0;
+      let totalSkipped = 0;
       let totalFailed = 0;
       let cursor: string | null = null;
 
@@ -238,17 +285,22 @@ export const useImagesStore = defineStore("images", {
         }
 
         totalUpdated += Number(data.updated) || 0;
+        totalSkipped += Number(data.skipped) || 0;
         totalFailed += Number(data.failed) || 0;
         cursor = typeof data.cursor === "string" ? data.cursor : null;
-        if (!data.updated || !data.remaining) break;
+        // B-1 之后一批可能整页被跳过（管理员并发改了 ACL / 已有标签）：updated 为 0
+        // 但 skipped 说明游标真的推进了，不能当成"没有进展"提前结束。
+        if (!shouldContinueBackfill({
+          updated: Number(data.updated) || 0,
+          skipped: Number(data.skipped) || 0,
+          remaining: data.remaining === true,
+        })) break;
 
         this.message = `正在给旧图片补标签，已补 ${totalUpdated} 张。`;
       }
 
       if (totalUpdated) await this.loadImages();
-      this.message = totalFailed
-        ? `已补 ${totalUpdated} 张，${totalFailed} 张失败。`
-        : `已补 ${totalUpdated} 张旧图片标签。`;
+      this.message = backfillSummaryMessage(totalUpdated, totalSkipped, totalFailed);
     },
     async uploadUrls(urls: string[]) {
       const lines = urls
@@ -453,6 +505,9 @@ export const useImagesStore = defineStore("images", {
         const messages: Record<string, string> = {
           "Collection already exists": "已存在同名合集。",
           "Collection visibility conflicts with another collection": "合集中的图片同时属于不同可见性的合集，无法更改。",
+          "Invalid collection": "合集名称或可见性无效。",
+          "Not found": "合集不存在或已被删除。",
+          Unauthorized: "登录已失效，请重新登录。",
         };
         this.message = messages[data.error] || data.error || "合集操作失败。";
         return null;
@@ -460,6 +515,16 @@ export const useImagesStore = defineStore("images", {
       return data;
     },
     async updateImageMetadata(id: string, patch: ImageMetadataPatch) {
+      // 前端标签校验与后端 normalizeTags() 对齐：最多 20 项、每项最多 30 字。
+      let payload = patch;
+      if (payload.tags) {
+        const validated = validateTags(payload.tags);
+        if (!validated.ok) {
+          this.message = validated.error;
+          return false;
+        }
+        payload = { ...payload, tags: validated.tags };
+      }
       let response: Response;
       try {
         response = await fetch(`/api/images/${id}`, {
@@ -468,7 +533,7 @@ export const useImagesStore = defineStore("images", {
             "content-type": "application/json",
             "x-admin-token": this.adminToken,
           },
-          body: JSON.stringify(patch),
+          body: JSON.stringify(payload),
         });
       } catch {
         this.message = "网络异常，图片更新失败。";
@@ -482,6 +547,16 @@ export const useImagesStore = defineStore("images", {
           "Image visibility conflicts with collection": "图片可见性必须与合集一致。",
           "Image visibility is controlled by its collections": "图片可见性由所属合集控制。",
           "Remove image from collections before sharing": "请先将图片移出合集，再生成单图分享链接。",
+          "Tags must contain at most 20 items of 30 characters": "标签最多 20 个，每个不超过 30 个字符。",
+          "Invalid JSON body": "请求内容格式不正确。",
+          "Invalid visibility": "可见性取值无效。",
+          "Invalid hidden": "隐藏状态取值无效。",
+          "Invalid share action": "分享操作无效。",
+          "Invalid collectionIds": "所选合集无效。",
+          "Unknown collection": "所选合集不存在。",
+          "No supported fields": "没有可更新的字段。",
+          "Not found": "图片不存在或已被删除。",
+          Unauthorized: "登录已失效，请重新登录。",
         };
         this.message = messages[data.error] || data.error || "图片更新失败。";
         return false;
@@ -490,8 +565,8 @@ export const useImagesStore = defineStore("images", {
       if (image) Object.assign(image, data.image);
       const sessionImage = this.sessionImages.find((item) => item.id === id);
       if (sessionImage) Object.assign(sessionImage, data.image);
-      if ((this.listDescriptor?.search && patch.tags) ||
-          (this.listDescriptor?.collectionId && patch.collectionIds)) {
+      if ((this.listDescriptor?.search && payload.tags) ||
+          (this.listDescriptor?.collectionId && payload.collectionIds)) {
         this.listStale = true;
       }
       return data;

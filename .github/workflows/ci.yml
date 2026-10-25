@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (test + types + self-check + build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # `node --test` runs the .ts suites directly, which needs Node's built-in
+          # type stripping (>= 22.18 / >= 23.6). Keep in sync with package.json engines.
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # `pnpm check` = node --test + vue-tsc --noEmit + scripts/self-check.js
+      - name: pnpm check
+        run: pnpm check
+
+      # Type-check never covers functions/ (plain JS), and a green `check` has
+      # historically hidden real regressions, so build is a separate hard gate.
+      - name: pnpm build
+        run: pnpm build

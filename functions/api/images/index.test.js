@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAdminToken } from "../../_shared/auth.js";
-import { INDEX_KEY } from "../../_shared/meta-index.js";
+import { INDEX_KEY, INDEX_STAMP_KEY } from "../../_shared/meta-index.js";
 import { onRequestGet, onRequestPost } from "./index.js";
 
 const jpeg = (marker = 0) => new Uint8Array([0xff, 0xd8, 0xff, marker]);
@@ -84,7 +84,7 @@ test("batch upload preserves filenames and commits the album index once", async 
   assert.equal(index.length, 3);
   assert.ok(index.every((item) => item.visibility === "private" && item.collectionIds.length === 0));
   const metaValues = [...bucket.objects.entries()]
-    .filter(([key]) => key.startsWith("meta/") && key !== INDEX_KEY)
+    .filter(([key]) => key.startsWith("meta/") && key !== INDEX_KEY && key !== INDEX_STAMP_KEY)
     .map(([, value]) => JSON.parse(value));
   assert.deepEqual(metaValues.map((meta) => meta.name).sort(), ["one.jpg", "three.jpg", "two.jpg"]);
   assert.ok(metaValues.every((meta) => !meta.imageKey.endsWith(`/${meta.name}`)));
@@ -113,7 +113,11 @@ test("batch upload keeps successful siblings and cleans only the failed item", a
   assert.equal(bucket.indexWrites, 1);
   assert.equal([...bucket.objects.keys()].filter((key) => key.startsWith("images/")).length, 2);
   assert.equal([...bucket.objects.keys()].filter((key) => key.startsWith("thumbs/")).length, 2);
-  assert.equal([...bucket.objects.keys()].filter((key) => key.startsWith("meta/") && key !== INDEX_KEY).length, 2);
+  assert.equal(
+    [...bucket.objects.keys()].filter((key) => key.startsWith("meta/") && key !== INDEX_KEY && key !== INDEX_STAMP_KEY)
+      .length,
+    2,
+  );
   assert.equal(JSON.parse(bucket.objects.get(INDEX_KEY)).length, 2);
 });
 
@@ -129,4 +133,117 @@ test("legacy single-image upload keeps its response shape", async () => {
   assert.equal(data.image.name, "legacy.jpg");
   assert.equal(data.images, undefined);
   assert.equal(bucket.indexWrites, 1);
+});
+
+function publicIndexFixture(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `image-${index}`,
+    name: `photo-${index}.jpg`,
+    uploadedAt: `2026-07-2${index}T00:00:00.000Z`,
+    tags: [],
+    collectionIds: [],
+    visibility: "public",
+    hidden: false,
+  }));
+}
+
+function seededBucket(items) {
+  const bucket = createBucket();
+  bucket.objects.set(INDEX_KEY, JSON.stringify(items));
+  return bucket;
+}
+
+test("a non-numeric limit falls back to the default page size instead of an empty page (B-13)", async () => {
+  const bucket = seededBucket(publicIndexFixture(3));
+  const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
+
+  const response = await onRequestGet({
+    request: new Request("https://example.com/api/images?limit=abc"),
+    env,
+  });
+  const data = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(data.images.length, 3, "NaN limit used to slice(0, NaN) and return an empty page");
+  assert.equal(data.hasMore, false);
+  assert.equal(data.total, 3);
+});
+
+test("an unknown cursor is rejected instead of silently restarting at page 1 (B-15)", async () => {
+  const bucket = seededBucket(publicIndexFixture(3));
+  const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
+
+  const response = await onRequestGet({
+    request: new Request("https://example.com/api/images?limit=2&cursor=00000000-0000-0000-0000-000000000000"),
+    env,
+  });
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "Invalid cursor" });
+});
+
+test("a valid cursor continues with the next image (B-15)", async () => {
+  const items = publicIndexFixture(3);
+  const bucket = seededBucket(items);
+  const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
+
+  const response = await onRequestGet({
+    request: new Request(`https://example.com/api/images?limit=2&cursor=${items[1].id}`),
+    env,
+  });
+  const data = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(data.images.map((item) => item.id), [items[2].id]);
+  assert.equal(data.hasMore, false);
+});
+
+test("search tolerates non-string tag entries in a legacy index (B-14)", async () => {
+  const bucket = seededBucket([{
+    id: "image-0",
+    name: "photo.jpg",
+    uploadedAt: "2026-07-21T00:00:00.000Z",
+    tags: [42, "风景"],
+    collectionIds: [],
+    visibility: "public",
+    hidden: false,
+  }]);
+  const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
+
+  const response = await onRequestGet({
+    request: new Request(`https://example.com/api/images?search=${encodeURIComponent("风景")}`),
+    env,
+  });
+  const data = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(data.images.map((item) => item.id), ["image-0"]);
+});
+
+test("search survives index entries without a name (B-14)", async () => {
+  // 历史 meta 缺 name：重建路径投影出 name: ""，搜索既不能抛 TypeError，也不能把非法索引留在 R2。
+  const bucket = createBucket();
+  bucket.objects.delete(INDEX_KEY);
+  bucket.objects.set("meta/legacy.json", JSON.stringify({
+    id: "legacy",
+    tags: [],
+    collectionIds: [],
+    visibility: "public",
+    hidden: false,
+  }));
+  const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
+
+  const response = await onRequestGet({
+    request: new Request("https://example.com/api/images?search=photo"),
+    env,
+  });
+  const data = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(data.images, []);
+  assert.equal(data.total, 0, "a nameless legacy entry simply does not match the search term");
+  // 重建写回的索引必须能通过 isImageIndex，否则每次 list 都会重建（无限重建）。
+  const stored = JSON.parse(String(bucket.objects.get(INDEX_KEY)));
+  assert.equal(stored[0].name, "");
+  assert.equal(typeof stored[0].uploadedAt, "string");
 });

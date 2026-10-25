@@ -10,12 +10,13 @@ Use this contract when changing tags, collection membership/visibility, collecti
 
 - `PATCH /api/images/:id` with `{ tags?: string[], collectionIds?: string[], visibility?: ImageVisibility }`.
 - `POST /api/collections` with `{ name: string, visibility: "private" | "public" }`.
-- `PATCH /api/collections` with `{ id: string, name?: string, visibility?: "private" | "public" }`.
+- `PATCH /api/collections` with `{ id: string, name?: string, visibility?: "private" | "public" }` returns `{ collection, updated }`; `updated` counts member metas rewritten in this request.
 - `DELETE /api/collections` with `{ id: string }`.
+- A collection entry may carry an internal `cascadePending: true` flag in `collections/_index.json`. It is not exposed to clients and means "the visibility change was accepted but at least one member meta is not rewritten yet".
 - `GET /api/images?collection=<id>&search=<text>&cursor=<id>&limit=<n>`.
 - `ImageCollection = { id, name, visibility, createdAt }`.
 - `projectImage(meta)` produces the single shared list/detail/index projection.
-- `isImageIndex(items)` accepts an index only when every item has `collectionIds: string[]`, a normalized `visibility`, and `hidden: boolean`.
+- `isImageIndex(items)` accepts an index only when every item has `name: string`, `uploadedAt: string`, `collectionIds: string[]`, a normalized `visibility`, and `hidden: boolean`.
 
 ### 3. Contracts
 
@@ -23,7 +24,10 @@ Use this contract when changing tags, collection membership/visibility, collecti
 - Collection names are trimmed, case-insensitively unique, non-empty, and at most 60 Unicode characters.
 - Collection IDs must exist; an image may contain at most 100 IDs.
 - Images inherit collection visibility. One image may belong to several collections only when every collection has the same visibility.
-- Changing collection visibility validates all shared memberships first, then updates member metadata and the aggregate index sequentially.
+- Changing collection visibility validates **all** shared memberships first (nothing is written when that check fails), then persists the intent (the collection entry plus `cascadePending: true`) **before** rewriting member metadata. Member writes are idempotent target-value overwrites, so re-sending the same `PATCH` after a partial failure converges; `cascadePending` is cleared only when every member succeeded.
+- Member metadata reads and writes are batched (20 objects per batch, concurrent inside a batch) instead of serialized, and the aggregate index is indexed by key once instead of per-entry linear scans.
+- A member write must be persisted to R2 **before** its in-memory aggregate-index entry is updated. Updating the index first makes a failed write invisible to later retries, because the index pre-filter would skip the still-stale image.
+- A partially applied visibility cascade returns `500` with `{ error: "Collection visibility partially applied", collection, updated, failed }`; it must never return success. A partially applied collection deletion returns `500` with `{ ok: false, error: "Collection removal incomplete", failed }` and **keeps the collection entry**, so re-sending the `DELETE` finishes the cleanup instead of leaving dangling membership.
 - Image writes update `meta/{id}.json` and `meta/_index.json`. List requests read the R2 aggregate index on every request; no isolate-local list cache is allowed.
 - Runtime rebuilds, upload upserts, single-image responses, and `scripts/rebuild-r2-index.mjs` must all use `projectImage`; do not maintain a second hand-written projection.
 - `readIndex` treats an incomplete legacy index as missing. List requests rebuild it from per-image meta, while collection mutation paths fall back to scanning per-image meta instead of trusting missing membership fields.
@@ -39,7 +43,9 @@ Use this contract when changing tags, collection membership/visibility, collecti
 | Unknown collection ID | `400` |
 | Duplicate collection name | `409` |
 | Mixed-visibility collection membership | `409` |
-| Collection visibility conflicts through a shared member | `409` |
+| Collection visibility conflicts through a shared member | `409` (nothing written: no intent, no member meta) |
+| One member meta write fails during a visibility cascade | `500` with `updated` / `failed`; intent already persisted with `cascadePending`, retry converges |
+| One member meta write fails during a collection deletion | `500` with `failed`; the collection entry is kept so a retry finishes the cleanup |
 | Missing image or collection | `404` |
 | Aggregate index missing membership/access fields | Treat as missing; rebuild or scan per-image meta |
 | Selected image already belongs to the target collection | No PATCH for that image |
@@ -64,6 +70,9 @@ Use this contract when changing tags, collection membership/visibility, collecti
 - Assert `projectImage` is shared by runtime and the maintenance rebuild script, and incomplete indexes are rejected/rebuilt.
 - Assert collection add planning reports already/conflicting counts and emits only the missing membership updates.
 - Assert a three-image upload preserves original display names, writes the aggregate index once, cleans only failed items, and keeps the legacy single-image request shape.
+- Assert a partial visibility cascade reports `updated`/`failed`, persists the intent first, and converges on retry.
+- Assert a partial collection deletion keeps the collection so a retry converges.
+- Assert member reads run concurrently but never exceed the batch size, and that a rename without a visibility change touches only `collections/_index.json`.
 - Run `pnpm check` and `pnpm build`.
 
 ### 7. Wrong vs Correct

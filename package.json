@@ -2,12 +2,17 @@
   "name": "lucia-image",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "packageManager": "pnpm@12.11.2",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "dev:pages": "pnpm build && wrangler pages dev dist --ip 127.0.0.1 --port 8788",
-    "test": "node --test src/utils/gallery-loading.test.ts src/utils/collection-membership.test.ts functions/_shared/*.test.js functions/api/images/index.test.js",
+    "test": "node --test \"src/**/*.test.ts\" \"functions/**/*.test.js\"",
     "build": "vue-tsc --noEmit && vite build",
-    "deploy": "pnpm build && wrangler pages deploy dist --project-name lucia-image --branch main",
+    "deploy": "pnpm build && node scripts/deploy.mjs",
+    "smoke:live": "node scripts/smoke-live.mjs",
     "check": "pnpm test && vue-tsc --noEmit && node scripts/self-check.js"
   },
   "dependencies": {

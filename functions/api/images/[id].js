@@ -2,6 +2,7 @@ import { isAdmin } from "../../_shared/auth.js";
 import { canReadImage, createShareToken, hashShareToken, imageVisibility } from "../../_shared/access.js";
 import { purgeImageCaches, thumbnailCacheVersion } from "../../_shared/cache.js";
 import { projectImage } from "../../_shared/image-projection.js";
+import { logError, logInfo, logWarn, requestIdOf } from "../../_shared/log.js";
 import { INDEX_KEY, readIndex, writeIndex } from "../../_shared/meta-index.js";
 
 const json = (data, status = 200) =>
@@ -28,8 +29,18 @@ const withShare = (url, token) => {
 export async function onRequestGet({ request, params, env }) {
   const meta = await getMeta(env, params.id);
   if (!meta) return json({ error: "Not found" }, 404);
-  if (!(await canReadImage(request, env, meta))) return json({ error: "Not found" }, 404);
+  if (!(await canReadImage(request, env, meta))) {
+    // D2: 带分享令牌来读却失败（过期/被 rotate/错误猜测）必须可观测，但只记 imageId，绝不记令牌。
+    if (new URL(request.url).searchParams.has("share")) {
+      logWarn("share_read_denied", { requestId: requestIdOf(request), imageId: params.id }, env);
+    }
+    return json({ error: "Not found" }, 404);
+  }
   const share = new URL(request.url).searchParams.get("share") || "";
+  if (share) {
+    // D2: 分享读取只记 imageId —— 令牌本身是凭据，进日志等于泄漏。
+    logInfo("share_read", { requestId: requestIdOf(request), imageId: params.id }, env);
+  }
   const image = projectImage(meta);
   if (share) {
     image.thumbnailUrl = withShare(image.thumbnailUrl, share);
@@ -58,11 +69,18 @@ export async function onRequestDelete({ request, params, env }) {
   const items = await readIndex(env);
   if (items) {
     const next = items.filter((item) => item.id !== params.id);
-    await writeIndex(env, next);
+    try {
+      await writeIndex(env, next);
+    } catch (error) {
+      // 三件对象已删；索引写失败时直接失效索引，避免留下"列表可见但点击 404"的幽灵项。
+      logError("index_write_fail", { requestId: requestIdOf(request), kind: "delete", imageId: params.id, error }, env);
+      await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
+      throw error;
+    }
   }
 
   if (imageVisibility(meta) === "public") {
-    await purgeImageCaches(request, params.id, { thumbnailVersion: cacheVersion });
+    await purgeImageCaches(request, params.id, { thumbnailVersion: cacheVersion, env });
   }
 
   return json({ ok: true });
@@ -144,6 +162,13 @@ export async function onRequestPatch({ request, params, env }) {
   } else if ("visibility" in updates && updates.visibility !== "unlisted") {
     delete meta.shareTokenHash;
   }
+  // D2: 分享链接的签发与撤销是安全相关动作，必须可审计；令牌明文只在响应里返回一次，不进日志。
+  if (body.share === "rotate" || body.share === "revoke") {
+    logInfo(body.share === "rotate" ? "share_rotated" : "share_revoked", {
+      requestId: requestIdOf(request),
+      imageId: params.id,
+    }, env);
+  }
   await env.IMAGE_BUCKET.put(`meta/${params.id}.json`, JSON.stringify(meta), {
     httpMetadata: { contentType: "application/json; charset=utf-8" },
   });
@@ -152,11 +177,20 @@ export async function onRequestPatch({ request, params, env }) {
   const items = await readIndex(env);
   if (items) {
     const idx = items.findIndex((item) => item.id === params.id);
-    if (idx !== -1) {
+    if (idx === -1) {
+      // 索引缺这张图（漂移）：只跳过不会自愈，改成失效索引让下次 list 重建。
+      await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
+    } else {
       items[idx] = projectImage(meta);
       try {
         await writeIndex(env, items);
       } catch (error) {
+        logError("index_write_fail", {
+          requestId: requestIdOf(request),
+          kind: "patch",
+          imageId: params.id,
+          error,
+        }, env);
         await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
         throw error;
       }
@@ -164,7 +198,7 @@ export async function onRequestPatch({ request, params, env }) {
   }
 
   if (previousVisibility === "public" && imageVisibility(meta) !== "public") {
-    await purgeImageCaches(request, meta.id, { thumbnailVersion: thumbnailCacheVersion(meta) });
+    await purgeImageCaches(request, meta.id, { thumbnailVersion: thumbnailCacheVersion(meta), env });
   }
 
   return json({ ok: true, ...(shareToken ? { shareToken } : {}), image: projectImage(meta) });

@@ -153,7 +153,21 @@ assert(css.includes(".tile:hover .tile-media"), "hovering gallery cards should a
 assert(css.includes(".load-more-sentinel"), "scroll loading sentinel should be styled");
 const landingZ = css.match(/\.landing\s*\{[^}]*z-index:\s*(\d+)/s);
 assert(landingZ && parseInt(landingZ[1]) < 50, "landing z-index must stay below teleported dialog z-50 so login dialog is visible");
-assert(css.includes("pointer-events: auto;"), "delete action should be clickable without opening PhotoSwipe");
+// FE-1: 覆盖层隐藏时（opacity:0）子按钮不能可命中，否则触屏与键盘会误触看不见的"删除"。
+// pointer-events 是继承属性：.tile-overlay 为 none 时子元素必须跟着 none，只有揭示态才交还 auto。
+assert(
+  !/\.tile-hide\s*,\s*\.tile-delete\s*\{[^}]*pointer-events:\s*auto/.test(css),
+  "hidden overlay actions must stay unclickable; pointer-events:auto belongs to the hover/focus reveal rules only",
+);
+assert(
+  css.includes(".tile-shell:hover .tile-hide") && css.includes(".tile-shell:focus-within .tile-hide"),
+  "overlay actions should become clickable only after hover or keyboard focus reveals the overlay",
+);
+assert(
+  css.includes(".tile-shell:focus-within .tile-overlay"),
+  "keyboard focus inside a card must reveal the overlay before its actions are reachable",
+);
+assert(css.includes("@media (hover: none)"), "touch devices have no hover, so the overlay must stay visible there instead of being invisibly clickable");
 assert(css.includes(".gallery-body::-webkit-scrollbar-thumb") && css.includes("scrollbar-color:"), "gallery should use a themed native scrollbar in Chromium and Firefox");
 assert(/\.tile-overlay\s*\{\s*padding:/.test(css), "mobile overlay should adapt spacing");
 assert(css.includes(".pswp__button--copy-share"), "PhotoSwipe should style restored share/copy/download actions");
@@ -185,7 +199,12 @@ assert(tagsBackfillApi.includes("listMetaKeys"), "backfill should skip the aggre
 assert(tagsBackfillApi.includes("Number(body.limit) || 5"), "backfill should run in small batches");
 assert(store.includes("JSON.stringify({ limit: 5, cursor })"), "store should continue tag backfill from the server cursor");
 assert(store.includes("网络中断后暂停"), "store should handle backfill network failures");
-assert(imageProjection.includes("uploadedAt: meta.uploadedAt"), "image API should return upload time");
+const { projectImage: projectLegacyImage } = await import("../functions/_shared/image-projection.js");
+const projectedLegacy = projectLegacyImage({ id: "legacy", tags: [], visibility: "public" });
+assert(
+  projectedLegacy.uploadedAt === "" && projectedLegacy.name === "",
+  "legacy metadata without name/uploadedAt must project string defaults, otherwise the rebuilt index never validates and every list request rebuilds",
+);
 assert(imagesApi.includes("thumbnailKey"), "metadata should keep a thumbnail object key");
 assert(imagesApi.includes('"cache-control": "no-store"'), "image metadata should not be served stale after mutations");
 assert(imagesApi.includes("SUPPORTED_IMAGE_TYPES"), "uploads should allow only safe raster image types");
@@ -208,8 +227,12 @@ const authRateBucket = {
   list: async ({ prefix }) => ({ objects: [...authRateKeys].filter((key) => key.startsWith(prefix)).map((key) => ({ key })) }),
   delete: async (key) => authRateKeys.delete(key),
 };
-assert(await authenticateAdmin(adminRequest, { ADMIN_PASSWORD: "correct horse battery staple", IMAGE_BUCKET: authRateBucket }), "valid admin password should pass");
-assert(!(await authenticateAdmin(adminRequest, { ADMIN_PASSWORD: "wrong", IMAGE_BUCKET: authRateBucket })), "invalid admin password should fail");
+assert((await authenticateAdmin(adminRequest, { ADMIN_PASSWORD: "correct horse battery staple", IMAGE_BUCKET: authRateBucket })).ok, "valid admin password should pass");
+assert(!(await authenticateAdmin(adminRequest, { ADMIN_PASSWORD: "wrong", IMAGE_BUCKET: authRateBucket })).ok, "invalid admin password should fail");
+assert(
+  (await authenticateAdmin(adminRequest, { ADMIN_PASSWORD: "correct horse battery staple" })).reason === "unavailable",
+  "a missing rate-limit store must report unavailable, not rate-limited (429 would mislead clients)",
+);
 const adminToken = await createAdminToken({ ADMIN_PASSWORD: "secret" });
 const tokenHeaders = { "x-admin-token": adminToken };
 assert(await isAdmin(new Request("https://example.com/api/images", { headers: tokenHeaders }), { ADMIN_PASSWORD: "secret" }), "signed admin tokens should pass");
@@ -254,8 +277,8 @@ assert(!(await verifyShareToken(tamperedShareToken, standaloneShareHash)), "tamp
 
 const collectionObjects = new Map([
   ["collections/_index.json", []],
-  ["meta/image-1.json", { id: "image-1", tags: ["旧标签"], collectionIds: [], visibility: "private", hidden: false }],
-  ["meta/_index.json", [{ id: "image-1", tags: ["旧标签"], collectionIds: [], visibility: "private", hidden: false }]],
+  ["meta/image-1.json", { id: "image-1", name: "image-1.jpg", uploadedAt: "2026-01-01T00:00:00.000Z", tags: ["旧标签"], collectionIds: [], visibility: "private", hidden: false }],
+  ["meta/_index.json", [{ id: "image-1", name: "image-1.jpg", uploadedAt: "2026-01-01T00:00:00.000Z", tags: ["旧标签"], collectionIds: [], visibility: "private", hidden: false }]],
 ]);
 const collectionBucket = {
   get: async (key) => collectionObjects.has(key) ? { json: async () => structuredClone(collectionObjects.get(key)) } : null,
@@ -400,8 +423,8 @@ const hiddenResponse = await patchImage({
 assert(hiddenResponse.status === 200 && collectionObjects.get("meta/image-1.json").hidden === true && collectionObjects.get("meta/_index.json")[0].hidden === true, "hidden should round-trip through image metadata and the aggregate index");
 
 const listItems = [
-  { id: "private-image", name: "private.jpg", tags: [], collectionIds: [], visibility: "private", hidden: false },
-  { id: "public-image", name: "public.jpg", tags: [], collectionIds: [], visibility: "public", hidden: false },
+  { id: "private-image", name: "private.jpg", uploadedAt: "2026-01-02T00:00:00.000Z", tags: [], collectionIds: [], visibility: "private", hidden: false },
+  { id: "public-image", name: "public.jpg", uploadedAt: "2026-01-03T00:00:00.000Z", tags: [], collectionIds: [], visibility: "public", hidden: false },
 ];
 const listEnv = {
   ADMIN_PASSWORD: "secret",
@@ -412,7 +435,7 @@ const listEnv = {
 const { onRequestGet: listImages } = await import("../functions/api/images/index.js");
 const anonymousList = await (await listImages({ request: new Request("https://example.com/api/images"), env: listEnv })).json();
 assert(anonymousList.images.length === 1 && anonymousList.images[0].id === "public-image", "anonymous lists should contain public images only");
-listItems.push({ id: "fresh-image", name: "fresh.jpg", tags: [], collectionIds: [], visibility: "public", hidden: false });
+listItems.push({ id: "fresh-image", name: "fresh.jpg", uploadedAt: "2026-01-04T00:00:00.000Z", tags: [], collectionIds: [], visibility: "public", hidden: false });
 const freshAnonymousList = await (await listImages({ request: new Request("https://example.com/api/images"), env: listEnv })).json();
 assert(freshAnonymousList.images.length === 2, "each list request should read fresh aggregate metadata");
 const adminList = await (await listImages({
@@ -561,7 +584,10 @@ for (let batch = 0; batch < 3; batch += 1) {
   cursor = data.cursor;
   if (!data.remaining) break;
 }
-assert(metaGets === 12, "tag backfill cursor should read each metadata object once");
+assert(
+  metaGets >= 12 && metaGets <= 24,
+  "tag backfill cursor must not rescan earlier metadata, and must spend at most one extra read per image to re-check the ACL snapshot before writing tags",
+);
 
 const blockedRequest = new Request("https://example.com/api/auth", {
   headers: { "x-admin-password": "secret", "cf-connecting-ip": "192.0.2.30" },
@@ -573,9 +599,11 @@ const blockedRateBucket = {
   delete: async (key) => blockedRateKeys.delete(key),
 };
 for (let attempt = 0; attempt < 5; attempt += 1) {
-  assert(await authenticateAdmin(blockedRequest, { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: blockedRateBucket }), "login attempts within the shared limit should pass");
+  assert((await authenticateAdmin(blockedRequest, { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: blockedRateBucket })).ok, "login attempts within the shared limit should pass");
 }
-assert(!(await authenticateAdmin(blockedRequest, { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: blockedRateBucket })), "login attempts beyond the shared limit should be blocked");
+const blockedResult = await authenticateAdmin(blockedRequest, { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: blockedRateBucket });
+assert(!blockedResult.ok, "login attempts beyond the shared limit should be blocked");
+assert(blockedResult.reason === "rate-limited", "a rate-limited login must be reported as rate-limited so the endpoint can answer 429 instead of 401");
 
 console.log("self-check passed");
 

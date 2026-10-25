@@ -7,9 +7,13 @@ work/
 
 .tmp-*.png
 .tmp-*.jpg
+.tmp/
 
 # Local Cloudflare / env overrides (do not commit)
 wrangler.toml
 .env
 .env.*
 !.env.example
+
+# 4K source images for scripts/generate-image-variants.py (regenerate, do not commit)
+scripts/asset-originals/

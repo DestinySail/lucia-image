@@ -1,4 +1,8 @@
+import { logError, logWarn } from "./log.js";
+
 const MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
+// 模型输出的脱敏预算：日志和错误里只允许出现这么长的前缀（D4）。
+const RAW_PREVIEW_LIMIT = 200;
 let licenseReady;
 
 export async function generateTags(env, arrayBuffer, contentType = "image/jpeg") {
@@ -15,9 +19,9 @@ export async function generateTags(env, arrayBuffer, contentType = "image/jpeg")
       image: `data:${contentType};base64,${arrayBufferToBase64(arrayBuffer)}`,
       max_tokens: 512,
     });
-  } catch (e) {
-    console.error(`[generateTags] AI.run failed: ${e?.message || e}`);
-    throw e;
+  } catch (error) {
+    logError("tag_generation_failed", { message: "AI.run failed", model: MODEL, error }, env);
+    throw error;
   }
   const responseValue = response?.response;
   // 如果 AI 直接返回了对象（非字符串），尝试从对象中提取
@@ -26,9 +30,17 @@ export async function generateTags(env, arrayBuffer, contentType = "image/jpeg")
     if (tags.length) return tags;
   }
   const rawText = String(responseValue || "");
-  console.log(`[generateTags] raw response: ${rawText}`);
+  // D4: 模型原始输出只留长度 + 前 200 字符。整段输出既没用（解析失败才是重点）又可能很长。
+  logWarn("tag_raw_response", {
+    model: MODEL,
+    length: rawText.length,
+    preview: rawText.slice(0, RAW_PREVIEW_LIMIT),
+  }, env);
   const tags = parseTags(rawText);
-  if (!tags.length) throw new Error(`AI returned no valid tags, raw: "${rawText}"`);
+  if (!tags.length) {
+    // 错误消息会经由调用方日志扩散，所以这里同样只带前缀。
+    throw new Error(`AI returned no valid tags (length ${rawText.length}): "${rawText.slice(0, RAW_PREVIEW_LIMIT)}"`);
+  }
   return tags;
 }
 

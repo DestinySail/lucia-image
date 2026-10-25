@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   ArrowUpIcon,
@@ -14,13 +14,17 @@ import { usePhotoSwipeGallery } from "../composables/usePhotoSwipe";
 import { useToast } from "../composables/useToast";
 import WelcomeView from "../components/WelcomeView.vue";
 import GalleryGrid from "../components/GalleryGrid.vue";
-import GalleryManager from "../components/GalleryManager.vue";
 import BrandTitle from "../components/BrandTitle.vue";
 import ImageDetail from "../components/ImageDetail.vue";
-import ConfirmActionDialog from "../components/ConfirmActionDialog.vue";
 import { useImagesStore } from "../stores/images";
 import type { ImageItem } from "../types";
+import { canAttemptAppend } from "../utils/gallery-append-retry";
 import { createGalleryLoadGate, releaseAuthenticatedThumbnails } from "../utils/gallery-loading";
+
+// 管理端 UI（批量管理 + 确认对话框）都依赖 reka-ui 的 Dialog，是匿名首屏最大的一块
+// 非必要依赖；只有登录后才会渲染，所以改成异步加载，匿名访客不再为它付流量。
+const GalleryManager = defineAsyncComponent(() => import("../components/GalleryManager.vue"));
+const ConfirmActionDialog = defineAsyncComponent(() => import("../components/ConfirmActionDialog.vue"));
 
 const store = useImagesStore();
 const route = useRoute();
@@ -69,7 +73,8 @@ const galleryImages = computed(() => store.visibleImages);
 const hasMoreImages = computed(() => store.hasMoreImages);
 const showEmpty = computed(() => hasSearched.value && searchQuery.value && !galleryImages.value.length && !searching.value);
 const showAllLoaded = computed(
-  () => !store.loading && !searching.value && !hasMoreImages.value && galleryImages.value.length > 0,
+  () => !store.loading && !searching.value && !hasMoreImages.value && galleryImages.value.length > 0 &&
+    !store.appendPaused && !store.listStale,
 );
 
 // ponytail: 从当前已加载图片聚合热门标签；上限 12 个，避免 chips 过长
@@ -261,6 +266,8 @@ async function setupLoadMoreObserver() {
 }
 
 function maybeLoadMore() {
+  // FE-9：append 失败退避中就不再触发下一页，避免重复打同一个失败请求。
+  if (!canAttemptAppend(store.appendRetry, Date.now())) return;
   if (loadMoreGate.shouldLoad({
     hasMore: hasMoreImages.value,
     loading: store.loading || loadingMore.value,
@@ -269,6 +276,7 @@ function maybeLoadMore() {
 }
 
 async function loadMoreImages() {
+  if (!canAttemptAppend(store.appendRetry, Date.now())) return;
   if (!loadMoreGate.shouldLoad({
     hasMore: hasMoreImages.value,
     loading: store.loading || loadingMore.value,
@@ -561,6 +569,7 @@ function enterPublicGallery() {
   </main>
 
   <ConfirmActionDialog
+    v-if="store.isAuthenticated || deleteTarget !== null"
     :open="deleteTarget !== null"
     title="删除这张图片？"
     :description="`“${deleteTarget?.name || ''}”及其缩略图会被永久删除。`"

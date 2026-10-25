@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { patchIndexItem, readIndex, rebuildIndex, writeIndex } from "./meta-index.js";
+import { isImageIndex } from "./image-projection.js";
+import { INDEX_KEY, patchIndexItem, readIndex, rebuildIndex, writeIndex } from "./meta-index.js";
 
 function memoryBucket(seed = new Map()) {
   const store = new Map(seed);
@@ -83,10 +84,32 @@ test("rebuildIndex replaces an invalid legacy index through the shared projectio
   assert.deepEqual(await readIndex(env), rebuilt);
 });
 
+test("rebuildIndex normalizes legacy metadata so the written index stays valid", async () => {
+  // 历史 meta 缺 name / uploadedAt：投影必须补成字符串。否则重建出的索引过不了 isImageIndex，
+  // readIndex 每次都判无效 → 每次 list 都全量重建（无限重建循环）。
+  const bucket = memoryBucket(new Map([
+    ["meta/legacy.json", { id: "legacy", collectionIds: [], visibility: "private", hidden: false }],
+  ]));
+  const env = { IMAGE_BUCKET: bucket };
+
+  const rebuilt = await rebuildIndex(env);
+
+  assert.equal(isImageIndex(rebuilt), true);
+  assert.equal(rebuilt[0].name, "");
+  assert.equal(rebuilt[0].uploadedAt, "");
+  assert.ok(bucket.store.get(INDEX_KEY), "rebuild must persist the index");
+  const reread = await readIndex(env);
+  assert.equal(isImageIndex(reread), true, "the persisted index must still validate, otherwise every list rebuilds");
+  assert.deepEqual(
+    reread.map(({ id, name, uploadedAt }) => ({ id, name, uploadedAt })),
+    [{ id: "legacy", name: "", uploadedAt: "" }],
+  );
+});
+
 test("patchIndexItem updates a single entry and leaves others intact", async () => {
   const items = [
-    { id: "a", tags: [], collectionIds: [], visibility: "private", hidden: false },
-    { id: "b", tags: ["old"], collectionIds: [], visibility: "public", hidden: false },
+    { id: "a", name: "a.jpg", uploadedAt: "2026-07-21T00:00:00.000Z", tags: [], collectionIds: [], visibility: "private", hidden: false },
+    { id: "b", name: "b.jpg", uploadedAt: "2026-07-21T00:00:00.000Z", tags: ["old"], collectionIds: [], visibility: "public", hidden: false },
   ];
   const env = { IMAGE_BUCKET: memoryBucket() };
   await writeIndex(env, items);
@@ -101,6 +124,14 @@ test("patchIndexItem returns false when the index or id is missing", async () =>
   const env = { IMAGE_BUCKET: memoryBucket() };
   assert.equal(await patchIndexItem(env, "missing", { tags: [] }), false);
 
-  await writeIndex(env, [{ id: "a", tags: [], collectionIds: [], visibility: "private", hidden: false }]);
+  await writeIndex(env, [{
+    id: "a",
+    name: "a.jpg",
+    uploadedAt: "2026-07-21T00:00:00.000Z",
+    tags: [],
+    collectionIds: [],
+    visibility: "private",
+    hidden: false,
+  }]);
   assert.equal(await patchIndexItem(env, "missing", { tags: ["x"] }), false);
 });
