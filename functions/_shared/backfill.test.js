@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAdminToken } from "./auth.js";
+import { arrayBufferToBase64 } from "./tags.js";
 import { onRequestPost } from "../api/tags/backfill.js";
 
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
@@ -198,4 +199,70 @@ test("backfill skips an image that another writer already tagged while tagging (
   assert.equal(data.updated, 0);
   assert.equal(data.skipped, 1);
   assert.deepEqual(stored.tags, ["手工标签"], "AI tags must not clobber tags written concurrently");
+});
+
+test("backfill skips oversized originals without thumbnail via reported size and byteLength (B-30)", async () => {
+  const oversized = new Uint8Array(2 * 1024 * 1024 + 1);
+  oversized.set([0xff, 0xd8, 0xff, 0xd9], 0);
+  let aiCalls = 0;
+  const ai = {
+    run: async (_model, input) => {
+      if (input?.prompt === "agree") return {};
+      aiCalls += 1;
+      return { response: { tags: ["不应该生成"] } };
+    },
+  };
+
+  const sizeReportedBucket = createBucket([
+    [META_KEY, JSON.stringify(metaFixture({ thumbnailKey: null, thumbnailContentType: null, size: 3 * 1024 * 1024 }))],
+  ]);
+  sizeReportedBucket.get = async (key) => {
+    if (key === META_KEY) {
+      const value = sizeReportedBucket.objects.get(key);
+      return { body: new Response(value).body, json: async () => JSON.parse(value) };
+    }
+    if (key === "images/img-1/photo.jpg") {
+      return {
+        size: 3 * 1024 * 1024,
+        get body() {
+          throw new Error("reported oversized image body should not be read");
+        },
+      };
+    }
+    return null;
+  };
+
+  const byteLengthBucket = createBucket([
+    [META_KEY, JSON.stringify(metaFixture({ thumbnailKey: null, thumbnailContentType: null }))],
+    ["images/img-1/photo.jpg", oversized],
+  ]);
+
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(String(message));
+  let reportedResult;
+  let byteLengthResult;
+  try {
+    reportedResult = await backfill({ ADMIN_PASSWORD: "secret", IMAGE_BUCKET: sizeReportedBucket, AI: ai });
+    byteLengthResult = await backfill({ ADMIN_PASSWORD: "secret", IMAGE_BUCKET: byteLengthBucket, AI: ai });
+  } finally {
+    console.warn = originalWarn;
+  }
+
+  assert.equal(reportedResult.data.skipped, 1);
+  assert.equal(reportedResult.data.updated, 0);
+  assert.equal(byteLengthResult.data.skipped, 1);
+  assert.equal(byteLengthResult.data.updated, 0);
+  assert.equal(aiCalls, 0);
+  const parsedWarnings = warnings.map((line) => JSON.parse(line)).filter((entry) => entry.event === "backfill_oversized_skipped");
+  assert.equal(parsedWarnings.length, 2);
+  assert.equal(parsedWarnings[0].bytes, 3 * 1024 * 1024);
+  assert.equal(parsedWarnings[1].bytes, oversized.byteLength);
+});
+
+test("arrayBufferToBase64 encodes buffers larger than 64KB identically to Buffer (B-30)", () => {
+  const bytes = new Uint8Array(100 * 1024);
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = i % 256;
+
+  assert.equal(arrayBufferToBase64(bytes.buffer), Buffer.from(bytes).toString("base64"));
 });

@@ -20,6 +20,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useCopy } from "../composables/useCopy";
 import { useToast } from "../composables/useToast";
 import { useImagesStore } from "../stores/images";
 import type { ImageMetadataPatch } from "../stores/images";
@@ -33,6 +34,7 @@ const selectedIds = defineModel<string[]>("selectedIds", { required: true });
 const managing = defineModel<boolean>("managing", { required: true });
 const emit = defineEmits<{ collectionChanged: [] }>();
 const store = useImagesStore();
+const { copyText } = useCopy();
 const { toast } = useToast();
 const dialogOpen = shallowRef(false);
 const exactTags = shallowRef("");
@@ -42,6 +44,8 @@ const addTags = shallowRef("");
 const removeTags = shallowRef("");
 const batchVisibility = shallowRef<"" | ImageVisibility>("");
 const shareUrl = shallowRef("");
+const shareUrlCopied = shallowRef(false);
+const uncopiedShareWarning = shallowRef(false);
 const dialogPending = shallowRef(false);
 const dialogError = shallowRef("");
 const collectionAddDialogOpen = shallowRef(false);
@@ -88,6 +92,11 @@ const confirmCopy = computed(() => {
   };
 });
 
+function reloadImagesKeepingSearch() {
+  const activeSearch = store.listDescriptor?.search;
+  return store.loadImages(activeSearch ? { search: activeSearch } : undefined);
+}
+
 onMounted(() => store.loadCollections());
 
 async function setActiveCollection(event: Event) {
@@ -114,8 +123,10 @@ function cancelManaging() {
 function openEditor() {
   dialogError.value = "";
   if (!selectedImages.value.length) return;
+  shareUrl.value = "";
+  shareUrlCopied.value = false;
+  uncopiedShareWarning.value = false;
   if (singleImage.value) {
-    shareUrl.value = "";
     exactTags.value = (singleImage.value.tags || []).join(", ");
     exactCollectionIds.value = [...(singleImage.value.collectionIds || [])];
     exactVisibility.value = singleImage.value.visibility || "private";
@@ -125,6 +136,20 @@ function openEditor() {
     batchVisibility.value = "";
   }
   dialogOpen.value = true;
+}
+
+function handleEditorOpenChange(nextOpen: boolean) {
+  if (nextOpen) {
+    dialogOpen.value = true;
+    return;
+  }
+  if (dialogPending.value) return;
+  if (shareUrl.value && !shareUrlCopied.value && !uncopiedShareWarning.value) {
+    uncopiedShareWarning.value = true;
+    return;
+  }
+  uncopiedShareWarning.value = false;
+  dialogOpen.value = false;
 }
 
 function openCollectionAdder() {
@@ -179,7 +204,7 @@ async function removeSelectedFromActiveCollection() {
     const failed = await store.updateImagesSequential(updates);
     selectedIds.value = failed;
     if (!failed.length) managing.value = false;
-    await store.loadImages();
+    await reloadImagesKeepingSearch();
     emit("collectionChanged");
     toast(failed.length ? `${failed.length} 张移出失败` : `已从“${collection.name}”移出 ${updates.length} 张图片`);
   } finally {
@@ -198,6 +223,8 @@ async function rotateShareLink() {
       return;
     }
     shareUrl.value = url;
+    shareUrlCopied.value = false;
+    uncopiedShareWarning.value = false;
     exactVisibility.value = "unlisted";
     toast("新的分享链接已生成，旧链接已失效");
   } finally {
@@ -207,8 +234,10 @@ async function rotateShareLink() {
 
 async function copyShareLink() {
   if (!shareUrl.value) return;
-  await navigator.clipboard.writeText(shareUrl.value);
-  toast("已复制分享页链接");
+  if (await copyText(shareUrl.value, "已复制分享页链接")) {
+    shareUrlCopied.value = true;
+    uncopiedShareWarning.value = false;
+  }
 }
 
 async function revokeShareLink() {
@@ -245,6 +274,12 @@ async function saveEdits() {
         dialogError.value = store.message;
         return;
       }
+      if (shareUrl.value && !shareUrlCopied.value) {
+        uncopiedShareWarning.value = true;
+        toast("图片信息已更新，请先复制新生成的分享链接");
+        return;
+      }
+      uncopiedShareWarning.value = false;
       dialogOpen.value = false;
       toast("图片信息已更新");
       return;
@@ -275,9 +310,10 @@ async function saveEdits() {
     const failed = await store.updateImagesSequential(updates);
     selectedIds.value = failed;
     if (!failed.length) {
+      uncopiedShareWarning.value = false;
       dialogOpen.value = false;
       managing.value = false;
-      await store.loadImages();
+      await reloadImagesKeepingSearch();
     }
     toast(failed.length ? `${failed.length} 张更新失败` : "批量更新完成");
     if (failed.length) dialogError.value = store.message;
@@ -301,6 +337,8 @@ async function confirmCurrentAction() {
         return;
       }
       shareUrl.value = "";
+      shareUrlCopied.value = false;
+      uncopiedShareWarning.value = false;
       exactVisibility.value = "private";
       toast("分享链接已撤销");
     } else if (confirmAction.value === "delete-selected") {
@@ -317,7 +355,7 @@ async function confirmCurrentAction() {
         toast(store.message);
         return;
       }
-      await store.loadImages();
+      await reloadImagesKeepingSearch();
       toast("合集已删除");
     }
     confirmAction.value = null;
@@ -353,7 +391,7 @@ async function saveCollection(value: { name: string; visibility: "private" | "pu
     }
     collectionDialogOpen.value = false;
     toast(editingCollection.value ? "合集已更新" : "合集已创建");
-    if (editingCollection.value?.id === store.activeCollectionId) await store.loadImages();
+    if (editingCollection.value?.id === store.activeCollectionId) await reloadImagesKeepingSearch();
     if (editingCollection.value?.id === store.activeCollectionId) emit("collectionChanged");
   } finally {
     collectionPending.value = false;
@@ -444,7 +482,7 @@ function deleteCollection() {
     </div>
   </section>
 
-  <Dialog :open="dialogOpen" @update:open="dialogOpen = $event">
+  <Dialog :open="dialogOpen" @update:open="handleEditorOpenChange">
     <DialogContent class="gallery-edit-dialog" :show-close-button="!dialogPending">
       <DialogHeader>
         <DialogTitle>{{ singleImage ? "编辑图片" : `批量编辑 ${selectedImages.length} 张图片` }}</DialogTitle>
@@ -483,6 +521,7 @@ function deleteCollection() {
           </div>
           <input v-if="shareUrl" class="gallery-share-url" :value="shareUrl" readonly aria-label="新生成的分享链接">
           <small>链接明文只在生成后显示一次；重新生成会立即废止旧链接。</small>
+          <p v-if="uncopiedShareWarning" class="gallery-dialog-error" role="alert">新生成的分享链接尚未复制，关闭后将无法再次查看。请先复制，或再次关闭以放弃。</p>
         </div>
         <label class="gallery-edit-field">
           <span>可见性</span>
@@ -529,7 +568,7 @@ function deleteCollection() {
       <p v-if="dialogError" class="gallery-dialog-error" role="alert">{{ dialogError }}</p>
 
       <DialogFooter>
-        <Button variant="outline" type="button" :disabled="dialogPending" @click="dialogOpen = false">取消</Button>
+        <Button variant="outline" type="button" :disabled="dialogPending" @click="handleEditorOpenChange(false)">取消</Button>
         <Button type="button" :disabled="dialogPending" @click="saveEdits">
           <Loader2Icon v-if="dialogPending" data-icon="inline-start" class="animate-spin" />
           {{ dialogPending ? "保存中..." : "保存更改" }}

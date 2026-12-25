@@ -189,6 +189,38 @@ function detachAuthenticatedThumbnailSubscriber(
   if (!job.settled && !job.subscribers.size) job.controller.abort();
 }
 
+export function reconcileAuthenticatedThumbnails<
+  T extends AuthenticatedThumbnailOwner & { id: string; thumbnailUrl?: string },
+>(previous: T[], next: T[]): void {
+  const previousById = new Map<string, T>();
+  for (const prev of previous) {
+    if (prev.authenticatedThumbnailUrl && !previousById.has(prev.id)) {
+      previousById.set(prev.id, prev);
+    }
+  }
+
+  const claimed = new Set<T>();
+  for (const item of next) {
+    const prev = previousById.get(item.id);
+    if (
+      prev &&
+      !claimed.has(prev) &&
+      prev.authenticatedThumbnailUrl &&
+      (prev.thumbnailUrl || "") === (item.thumbnailUrl || "")
+    ) {
+      const url = prev.authenticatedThumbnailUrl;
+      item.authenticatedThumbnailUrl = url;
+      authenticatedThumbRegistry.delete(prev);
+      touchAuthenticatedThumbnail(item, url);
+      if (prev !== item) delete prev.authenticatedThumbnailUrl;
+      claimed.add(prev);
+    }
+  }
+
+  const unclaimed = previous.filter((prev) => !claimed.has(prev));
+  releaseAuthenticatedThumbnails(unclaimed);
+}
+
 export function releaseAuthenticatedThumbnails(images: AuthenticatedThumbnailOwner[]) {
   for (const image of images) {
     authenticatedThumbJobs.get(image)?.controller.abort();

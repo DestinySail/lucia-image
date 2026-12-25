@@ -13,6 +13,24 @@ const COLLECTIONS_KEY = "collections/_index.json";
 // 只服务 list 路径；commit（上传等）必须自己重新扫描，不能复用这里的在飞快照（B-2）。
 let listBuild = null;
 
+// ponytail: 同一 isolate 内的索引读写串行锁；跨 isolate 仍为 R2 last-write-wins，需要强一致时迁到 Durable Object / D1。
+let indexWriteLock = Promise.resolve();
+
+export async function withIndexLock(run) {
+  const previous = indexWriteLock;
+  /** @type {() => void} */
+  let release = () => {};
+  indexWriteLock = new Promise((resolve) => {
+    release = () => resolve();
+  });
+  await previous;
+  try {
+    return await run();
+  } finally {
+    release();
+  }
+}
+
 export async function readIndex(env) {
   try {
     const obj = await env.IMAGE_BUCKET.get(INDEX_KEY);
@@ -91,13 +109,16 @@ export async function readIndexStamp(env) {
  */
 export async function patchIndexItem(env, id, patch) {
   if (!id || !patch || typeof patch !== "object") return false;
-  const items = await readIndex(env);
-  if (!items) return false;
-  const idx = items.findIndex((item) => item.id === id);
-  if (idx === -1) return false;
-  Object.assign(items[idx], patch);
-  await writeIndex(env, items);
-  return true;
+  return withIndexLock(async () => {
+    await settleIndexBuild();
+    const items = await readIndex(env);
+    if (!items) return false;
+    const idx = items.findIndex((item) => item.id === id);
+    if (idx === -1) return false;
+    Object.assign(items[idx], patch);
+    await writeIndex(env, items);
+    return true;
+  });
 }
 
 /** 列出全部 meta 对象 key（分页），排除聚合索引与索引元信息。 */
@@ -184,6 +205,7 @@ async function healCollectionVisibility(env, key, meta, visibilities) {
 
   const previous = imageVisibility(latest);
   latest.visibility = latestDerived;
+  delete latest.shareTokenHash;
   await env.IMAGE_BUCKET.put(key, JSON.stringify(latest), {
     httpMetadata: { contentType: "application/json; charset=utf-8" },
   });

@@ -1,6 +1,32 @@
+/**
+ * @typedef {"private" | "public" | "unlisted"} ImageVisibility
+ * @typedef {{
+ *   id: string;
+ *   name: string;
+ *   size: number;
+ *   thumbnailSize: number | null;
+ *   tags: string[];
+ *   collectionIds: string[];
+ *   visibility: ImageVisibility;
+ *   hidden: boolean;
+ *   width: number | null;
+ *   height: number | null;
+ *   uploadedAt: string;
+ *   contentType: string;
+ *   thumbnailUrl: string;
+ *   largeUrl: string;
+ *   rawUrl: string;
+ *   pageUrl: string;
+ * }} ProjectedImage
+ */
+
 import { imageVisibility } from "./access.js";
 import { thumbnailCacheVersion } from "./cache.js";
 
+/**
+ * @param {Record<string, any>} meta
+ * @returns {ProjectedImage}
+ */
 export function projectImage(meta) {
   return {
     id: meta.id,
@@ -20,6 +46,7 @@ export function projectImage(meta) {
     uploadedAt: String(meta.uploadedAt ?? ""),
     contentType: meta.contentType,
     thumbnailUrl: `/api/thumb/${meta.id}?v=${encodeURIComponent(thumbnailCacheVersion(meta))}`,
+    largeUrl: `/api/large/${meta.id}`,
     rawUrl: `/api/raw/${meta.id}`,
     pageUrl: `/i/${meta.id}`,
   };

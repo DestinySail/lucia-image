@@ -2367,6 +2367,27 @@ img.selected-art {
   opacity: 1;
 }
 
+.pswp__image-caption {
+  position: absolute;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom, 16px));
+  transform: translateX(-50%);
+  z-index: 10;
+  max-width: min(92vw, 720px);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(15, 15, 20, 0.72);
+  backdrop-filter: blur(8px);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
 /* 响应式：上传页 */
 @media (max-width: 640px) {
   .cfbed-upload-card,
@@ -2558,6 +2579,11 @@ img.selected-art {
   .tile-tags button {
     font-size: 10px;
     padding: 2px 7px;
+  }
+
+  .pswp__image-caption {
+    font-size: 12px;
+    padding: 5px 12px;
   }
 
   .landing-intro-sub {

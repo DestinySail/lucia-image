@@ -4,6 +4,8 @@ import { logError, logInfo, logWarn, requestIdOf } from "../../_shared/log.js";
 import { INDEX_KEY, listMetaKeys, patchIndexItem } from "../../_shared/meta-index.js";
 import { generateTags } from "../../_shared/tags.js";
 
+const MAX_TAG_INPUT_BYTES = 2 * 1024 * 1024;
+
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), {
     status,
@@ -51,6 +53,20 @@ export async function onRequestPost({ request, env }) {
       continue;
     }
 
+    const reportedBytes = Number(image.size ?? meta.size ?? 0);
+    if (!meta.thumbnailKey && reportedBytes > MAX_TAG_INPUT_BYTES) {
+      logWarn("backfill_oversized_skipped", { requestId, key, bytes: reportedBytes }, env);
+      skipped += 1;
+      continue;
+    }
+
+    const inputBytes = await new Response(image.body).arrayBuffer();
+    if (!meta.thumbnailKey && inputBytes.byteLength > MAX_TAG_INPUT_BYTES) {
+      logWarn("backfill_oversized_skipped", { requestId, key, bytes: inputBytes.byteLength }, env);
+      skipped += 1;
+      continue;
+    }
+
     // 基准快照：AI 调用可能持续数秒，期间管理员可能把图改成 private 并 rotate 分享链接。
     const acl = aclSnapshot(meta);
 
@@ -58,7 +74,7 @@ export async function onRequestPost({ request, env }) {
     try {
       tags = await generateTags(
         env,
-        await new Response(image.body).arrayBuffer(),
+        inputBytes,
         meta.thumbnailKey ? meta.thumbnailContentType : meta.contentType,
       );
     } catch (error) {

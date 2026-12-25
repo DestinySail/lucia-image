@@ -14,12 +14,12 @@ This directory contains guidelines for frontend development. Fill in each file w
 
 | Guide | Description | Status |
 |-------|-------------|--------|
-| [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |
+| [Directory Structure](./directory-structure.md) | Module organization and file layout | Active |
 | [Component Guidelines](./component-guidelines.md) | Component patterns and gallery loading contracts | Active |
 | [Hook Guidelines](./hook-guidelines.md) | Custom hooks, data fetching patterns | To fill |
 | [State Management](./state-management.md) | Pinia ownership and scoped gallery server-state reuse | Active |
 | [Quality Guidelines](./quality-guidelines.md) | Quality gates, forbidden patterns, testing and observability contracts | Active |
-| [Type Safety](./type-safety.md) | Type patterns, validation | To fill |
+| [Type Safety](./type-safety.md) | Type patterns, validation | Active |
 | [Image Organization Contract](./image-organization-contract.md) | R2 metadata, collection API, and UI synchronization | Active |
 | [Image Access Contract](./image-access-contract.md) | Visibility, admin sessions, and media cache isolation | Active |
 | [Share Link Contract](./share-link-contract.md) | Revocable unlisted access tokens and URL propagation | Active |

@@ -279,11 +279,11 @@ test("cache purges emit a purge event with the number of URLs (D2)", async () =>
     delete globalThis.caches;
   }
 
-  assert.equal(deleted.length, 3, "raw + thumb + versioned thumb");
+  assert.equal(deleted.length, 4, "raw + thumb + large + versioned thumb");
   const purge = capture.find("purge");
   assert.equal(purge.length, 1);
   assert.equal(purge[0].imageId, "img-1");
-  assert.equal(purge[0].urlCount, 3);
+  assert.equal(purge[0].urlCount, 4);
   assert.equal(purge[0].versionedThumb, true);
 });
 

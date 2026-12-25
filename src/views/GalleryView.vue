@@ -11,6 +11,7 @@ import {
   XIcon,
 } from "@lucide/vue";
 import { usePhotoSwipeGallery } from "../composables/usePhotoSwipe";
+import { useCopy } from "../composables/useCopy";
 import { useToast } from "../composables/useToast";
 import WelcomeView from "../components/WelcomeView.vue";
 import GalleryGrid from "../components/GalleryGrid.vue";
@@ -19,7 +20,7 @@ import ImageDetail from "../components/ImageDetail.vue";
 import { useImagesStore } from "../stores/images";
 import type { ImageItem } from "../types";
 import { canAttemptAppend } from "../utils/gallery-append-retry";
-import { createGalleryLoadGate, releaseAuthenticatedThumbnails } from "../utils/gallery-loading";
+import { createGalleryLoadGate, reconcileAuthenticatedThumbnails, releaseAuthenticatedThumbnails } from "../utils/gallery-loading";
 
 // 管理端 UI（批量管理 + 确认对话框）都依赖 reka-ui 的 Dialog，是匿名首屏最大的一块
 // 非必要依赖；只有登录后才会渲染，所以改成异步加载，匿名访客不再为它付流量。
@@ -54,6 +55,7 @@ let lastScrollTop = 0;
 const loadMoreGate = createGalleryLoadGate();
 let protectedPreviewUrl = "";
 let protectedPreviewController: AbortController | null = null;
+const { copyText } = useCopy();
 const { toast } = useToast();
 const gallery = usePhotoSwipeGallery("#gallery-grid", () => {
   releaseProtectedPreview();
@@ -136,6 +138,7 @@ async function initGalleryForSelected() {
   if (id && !store.images.some((image) => image.id === id)) {
     await loadSingleImage(id);
   }
+  if (showLanding.value) return;
   await nextTick();
   gallery.init();
   if (id) openSelectedImage(id, true);
@@ -154,9 +157,9 @@ async function loadSingleImage(id: string) {
     }
     const data = await response.json();
     if (data.image) {
-      const existing = store.images.find((image) => image.id === id);
-      data.image.authenticatedThumbnailUrl = existing?.authenticatedThumbnailUrl;
-      store.images = [data.image, ...store.images.filter((image) => image.id !== id)];
+      const previousImages = store.images;
+      store.images = [data.image, ...previousImages.filter((image) => image.id !== id)];
+      reconcileAuthenticatedThumbnails(previousImages, store.images);
       return true;
     }
   } catch {
@@ -386,8 +389,7 @@ async function confirmDeleteImage() {
 }
 
 function copySiteLink() {
-  navigator.clipboard.writeText(location.origin);
-  toast("已复制站点链接");
+  void copyText(location.origin, "已复制站点链接");
 }
 
 async function refreshImages() {
@@ -404,10 +406,12 @@ async function goUpload() {
 }
 
 async function collectionChanged() {
-  searchInput.value = "";
-  searchQuery.value = "";
-  activeTag.value = "";
-  hasSearched.value = false;
+  if (!store.listDescriptor?.search) {
+    searchInput.value = "";
+    searchQuery.value = "";
+    activeTag.value = "";
+    hasSearched.value = false;
+  }
   await nextTick();
   gallery.init();
 }
@@ -422,11 +426,15 @@ function onScroll() {
 
 function scrollToTop() {
   scrollingDown.value = false;
-  galleryBody.value?.scrollTo({ top: 0, behavior: "smooth" });
+  const reduced = typeof window !== "undefined"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  galleryBody.value?.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
 }
 
-function enterPublicGallery() {
+async function enterPublicGallery() {
   showLanding.value = false;
+  await nextTick();
+  gallery.init();
 }
 </script>
 
@@ -502,6 +510,7 @@ function enterPublicGallery() {
             type="button"
             class="galaxy-tag"
             :class="{ active: !activeTag }"
+            :aria-pressed="!activeTag"
             @click="selectPopularTag('')"
           >
             全部
@@ -512,6 +521,7 @@ function enterPublicGallery() {
             type="button"
             class="galaxy-tag"
             :class="{ active: activeTag === tag }"
+            :aria-pressed="activeTag === tag"
             @click="selectPopularTag(tag)"
           >
             {{ tag }}

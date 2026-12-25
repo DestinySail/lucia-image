@@ -14,6 +14,7 @@ Use this contract when changing authentication, image visibility, public listing
 - `GET /api/images?limit=&cursor=&search=&collection=` returns `{ images, cursor, hasMore, total }`. `limit` defaults to `24` and is clamped to `1..100`; a non-numeric `limit` falls back to `24` (never `NaN`); an unknown `cursor` returns `400 { error: "Invalid cursor" }` instead of silently restarting at page 1.
 - Admin token format: `` `${expiresAt}.${hex(HMAC_SHA256(ADMIN_PASSWORD, tokenPayload))}` `` where `tokenPayload(expiresAt, env)` is `ADMIN_TOKEN_VERSION.trim() + "." + expiresAt` when `env.ADMIN_TOKEN_VERSION` is a non-empty value (string, or normalized with `String()`), otherwise just `expiresAt` (legacy-compatible).
 - Optional secret/env: `ADMIN_TOKEN_VERSION` — changing it invalidates all outstanding admin tokens without changing the password.
+- `ADMIN_PASSWORD` stays the login verifier; when `ADMIN_TOKEN_SECRET` is configured, it isolates HMAC token signing from the password so a leaked token cannot be used to brute-force `ADMIN_PASSWORD` offline.
 - `ImageItem.visibility: "private" | "public" | "unlisted"`.
 - `ImageItem.hidden?: boolean` is a presentation flag independent from visibility.
 - `PATCH /api/images/:id` accepts `{ visibility?, hidden?, tags?, collectionIds?, share? }`; `hidden`, when present, must be boolean.
@@ -21,8 +22,11 @@ Use this contract when changing authentication, image visibility, public listing
 - `POST /api/tags/backfill` (admin) writes **only** `tags` back to `meta/{id}.json`, after re-reading the current meta and confirming `visibility`, `collectionIds`, and `hidden` still match the snapshot it started from.
 - `GET /api/thumb/:id` without `meta.thumbnailKey` renders through Image Resizing by fetching `/api/raw/:id`; that fallback request must preserve the `?share=` query and forward only `x-admin-token` (never the client's full header set).
 - `thumbnailCacheVersion(meta)` → `String(meta.thumbnailSize || meta.uploadedAt || meta.id || "")` — same value as `thumbnailUrl` `?v=`.
-- `purgeImageCaches(request, id, { thumbnailVersion? })` deletes the canonical Cache API entries for `/api/raw/:id` and `/api/thumb/:id` (see `imageCacheKey`), and additionally the legacy `/api/thumb/:id?v=<version>` variant when a version is provided.
+- `purgeImageCaches(request, id, { thumbnailVersion? })` deletes the canonical Cache API entries for `/api/raw/:id`, `/api/thumb/:id`, and `/api/large/:id` (see `imageCacheKey`), and additionally the legacy `/api/thumb/:id?v=<version>` variant when a version is provided.
 - `imageCacheKey(request, kind, id)` → `Request` for `/api/<kind>/<id>` with every query string and hash stripped. Use it for `caches.default.match`, `caches.default.put`, and purge; never key the Cache API on the raw incoming URL.
+- `GET /api/large/:id` serves the 1600px lightbox variant (`largeUrl`). Authorization runs before Cache API lookup. Only public `image/jpeg` / `image/png` / `image/avif` images with unknown width or width `> 1600` pass through `cf.image` (`fit: "scale-down"`, `format: "webp"`, `quality: 82`, `width: 1600`, without `cacheEverything` or `cacheTtl`). GIF, WebP, width `<= 1600`, `cf.image` fallback failures, and non-public images read the original object from R2; non-public responses return `private, no-store` and never touch the Cache API.
+- Optional secret/env: `ADMIN_TOKEN_SECRET` — when set, HMAC admin tokens are signed with `ADMIN_TOKEN_SECRET` instead of `ADMIN_PASSWORD`, preventing offline brute force against the password from a leaked token. Leaving it unset preserves compatibility by falling back to `ADMIN_PASSWORD`.
+- `GET /i/:id` injects HTML-escaped OpenGraph / Twitter Card meta tags (`og:image` pointing to `/api/large/:id`) **only** when `imageVisibility(meta) === "public"`. `private` and `unlisted` images (even with `?share=`) return the default SPA `index.html` verbatim without revealing metadata.
 - `usePhotoSwipeGallery(gallery, onClose?, onChange?)`, where `onChange(id, protectedImage)` fires for the active visual-order slide.
 - `replaceCurrentSource(id, objectUrl)` updates only the currently active protected slide and returns `false` when the user has already navigated away.
 
@@ -40,7 +44,7 @@ Use this contract when changing authentication, image visibility, public listing
 - Authenticated thumbnail fetches are globally capped at six concurrent requests and deduplicated per `ImageItem`. Each component owns an abort subscription; abort the shared request only after every subscriber has left, and never start a queued request whose subscribers already aborted.
 - Logged-in PhotoSwipe uses one complete data source in current Masonry visual order, including public, private, unlisted, and collection-owned cards. `data-shareable` controls public link/download actions only; it must never filter previous/next navigation.
 - Protected slide item data uses only an already-authorized `blob:` thumbnail (or a safe data placeholder) as `src`/`msrc`; it must never expose the protected raw URL to PhotoSwipe's neighbor loader.
-- PhotoSwipe sets `preload: [0, 0]`. On `change`, only the active protected image is fetched once with `x-admin-token`, decoded as an object URL, and applied to the current image element in place so PhotoSwipe does not rebuild or flash the slide.
+- PhotoSwipe sets `preload: [0, 1]` (preload one next slide in the forward direction). On `change`, only the active protected image is fetched once with `x-admin-token`, decoded as an object URL, and applied to the current image element in place so PhotoSwipe does not rebuild or flash the slide.
 - Before switching, the previous protected content resets to its thumbnail. Switching, closing, or unmounting aborts the old original request and revokes its object URL. Protected originals are never prefetched on scroll, hover, or as adjacent slides.
 - `hidden` only blurs the gallery card and controls the eye icon. It never changes listing authorization, collection membership, share behavior, or PhotoSwipe access.
 - Missing/invalid visibility normalizes to `private`. Anonymous lists contain only `public` images.
@@ -114,7 +118,7 @@ Use this contract when changing authentication, image visibility, public listing
 - Assert activating a protected slide aborts the previous request, decodes one authenticated object URL, then replaces the current image source without rebuilding; close revokes it.
 - Assert `hidden` round-trips through per-image metadata and the aggregate index without changing visibility.
 - Assert `tokenPayload` / create / verify honor `ADMIN_TOKEN_VERSION` and legacy unset mode.
-- Assert `purgeImageCaches` targets the canonical `imageCacheKey` entries for raw and thumb, plus the legacy current-`?v=` variant.
+- Assert `purgeImageCaches` targets the canonical `imageCacheKey` entries for raw, thumb, and large, plus the legacy current-`?v=` variant.
 - Assert `?v=<random>`, `?foo=1`, and no-query requests for the same image resolve to one single cache key.
 - Assert public media sends `Cache-Control: public, max-age=31536000, immutable` and no `cdn-cache-control`; non-public media stays `private, no-store` and never touches the edge cache.
 - Assert upload path does not require tags before `201`; backfill patches index without always deleting `_index.json`.
@@ -152,7 +156,7 @@ openPhotoSwipe()
 
 ```ts
 observe(placeholder, () => fetchPrivateThumbnailWithToken())
-openPhotoSwipeInVisualOrder({ preload: [0, 0] })
+openPhotoSwipeInVisualOrder({ preload: [0, 1] })
 onSlideChange(async (image) => {
   if (image.isPublic) return
   const original = await fetchPrivateOriginalWithToken(image)

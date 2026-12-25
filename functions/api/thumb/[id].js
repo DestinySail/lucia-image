@@ -1,23 +1,14 @@
 import { canReadImage, imageVisibility } from "../../_shared/access.js";
 import { imageCacheKey } from "../../_shared/cache.js";
-
-const json = (data, status = 200) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      "x-content-type-options": "nosniff",
-    },
-  });
+import { jsonResponse, mediaHeaders } from "../../_shared/http.js";
 
 export async function onRequestGet({ params, env, request, waitUntil }) {
   const metaObject = await env.IMAGE_BUCKET.get(`meta/${params.id}.json`);
-  if (!metaObject) return json({ error: "Not found" }, 404);
+  if (!metaObject) return jsonResponse({ error: "Not found" }, 404);
 
   const meta = await metaObject.json();
   // Authorization runs before any cache lookup: only public media may touch the edge cache.
-  if (!(await canReadImage(request, env, meta))) return json({ error: "Not found" }, 404);
+  if (!(await canReadImage(request, env, meta))) return jsonResponse({ error: "Not found" }, 404);
   const isPublic = imageVisibility(meta) === "public";
   // `imageCacheKey` drops the query, so one image owns exactly one thumb entry (stored thumbnail and
   // Image Resizing fallback share it) and only `purgeImageCaches` can invalidate it.
@@ -27,19 +18,10 @@ export async function onRequestGet({ params, env, request, waitUntil }) {
   if (!meta.thumbnailKey) return transformedOriginal({ meta, request, waitUntil, cacheKey });
 
   const image = await env.IMAGE_BUCKET.get(meta.thumbnailKey);
-  if (!image) return json({ error: "Not found" }, 404);
+  if (!image) return jsonResponse({ error: "Not found" }, 404);
 
   const response = new Response(image.body, {
-    headers: {
-      "content-type": meta.thumbnailContentType || meta.contentType || "application/octet-stream",
-      // Browser-side caching only. There is deliberately no `cdn-cache-control`: live responses are
-      // `cf-cache-status: DYNAMIC`, so the CDN layer never cached media and the header only implied a
-      // second cache that `purgeImageCaches` cannot reach. The single edge cache is the Cache API
-      // entry written below, invalidated only by `purgeImageCaches`.
-      "cache-control": isPublic ? "public, max-age=31536000, immutable" : "private, no-store",
-      "content-disposition": `inline; filename="${encodeURIComponent(meta.name)}"`,
-      "x-content-type-options": "nosniff",
-    },
+    headers: mediaHeaders(meta, meta.thumbnailContentType || meta.contentType || "application/octet-stream", isPublic),
   });
 
   if (cacheKey && typeof caches !== "undefined") waitUntil?.(caches.default.put(cacheKey, response.clone()));
@@ -66,7 +48,7 @@ async function transformedOriginal({ meta, request, waitUntil, cacheKey }) {
           cf: {
             image: {
               fit: "scale-down",
-              format: "auto",
+              format: "webp",
               quality: 78,
               width: 720,
             },
@@ -82,12 +64,7 @@ async function transformedOriginal({ meta, request, waitUntil, cacheKey }) {
   }
 
   const response = new Response(transformed.body, {
-    headers: {
-      "content-type": transformed.headers.get("content-type") || meta.contentType || "image/jpeg",
-      "cache-control": isPublic ? "public, max-age=31536000, immutable" : "private, no-store",
-      "content-disposition": `inline; filename="${encodeURIComponent(meta.name)}"`,
-      "x-content-type-options": "nosniff",
-    },
+    headers: mediaHeaders(meta, transformed.headers.get("content-type") || meta.contentType || "image/jpeg", isPublic),
   });
 
   if (cacheKey && typeof caches !== "undefined") waitUntil?.(caches.default.put(cacheKey, response.clone()));

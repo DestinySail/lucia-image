@@ -99,7 +99,7 @@ assert(photoSwipe.includes("openById"), "route-driven opening should use visual 
 assert(photoSwipe.match(/on\("change"[\s\S]*isProtected\(link\)\) resetProtectedSource\(link\)[\s\S]*onChange/) && photoSwipe.includes("replaceCurrentSource"), "PhotoSwipe should reset a protected slide only when it becomes active, then replace its source in place");
 assert(!photoSwipe.match(/on\("close"[\s\S]{0,160}resetProtectedSource/), "PhotoSwipe should keep the decoded original visible through the close animation");
 assert(photoSwipe.includes("content.element") && !photoSwipe.includes("refreshSlideContent(0)"), "protected originals should update the current image in place without rebuilding the PhotoSwipe slide");
-assert(photoSwipe.includes('children: "a[data-pswp-width]"') && photoSwipe.includes("preload: [0, 0]"), "PhotoSwipe should keep every visible card in order and load originals only for the current slide");
+assert(photoSwipe.includes('children: "a[data-pswp-width]"') && photoSwipe.includes("preload: [0, 1]"), "PhotoSwipe should keep every visible card in order, preload only the next slide, and keep protected neighbors on thumbnails/placeholders");
 assert(photoSwipe.match(/function orderedLinks\(\)[\s\S]*filter\(\(link\) => link\.dataset\.pswpWidth\)/) && !photoSwipe.match(/function orderedLinks\(\)[\s\S]*filter\(\(link\) => link\.dataset\.shareable/), "mixed public and protected images should share one visual navigation sequence");
 assert(photoSwipe.includes("protectedThumbnailSource") && photoSwipe.includes('src.startsWith("blob:")'), "protected neighbors should expose only authorized thumbnails or a safe placeholder");
 assert(photoSwipe.includes("uiRegister"), "PhotoSwipe toolbar actions should be registered with the v5 UI API");
@@ -140,7 +140,7 @@ assert(store.includes("XMLHttpRequest"), "upload progress should use XMLHttpRequ
 assert(media.includes("thumbnailUrl || props.image.rawUrl"), "gallery media should prefer thumbnails");
 assert(media.includes("aspectRatio"), "real images should reserve aspect ratio before lazy thumbnails load");
 assert(media.includes(":width=\"imageWidth\""), "real images should expose dimensions to stabilize masonry");
-assert(media.includes('v-else-if="!resolvedSrc"') && media.includes("IntersectionObserver") && media.includes("!token || !canLoad"), "protected media should keep a stable placeholder and wait for visibility before fetching authenticated bytes");
+assert(media.includes('v-if="!resolvedSrc"') && media.includes("IntersectionObserver") && media.includes("!token || !canLoad"), "protected media should keep a stable placeholder and wait for visibility before fetching authenticated bytes");
 assert(media.includes("loadAuthenticatedThumbnail") && store.includes("releaseAuthenticatedThumbnails"), "authenticated thumbnails should survive masonry redraw and release at list boundaries");
 assert(vite.includes("@tailwindcss/vite"), "shadcn-vue styles should be wired through Tailwind");
 assert(vite.includes("alias"), "shadcn-vue imports should have an alias");
@@ -466,11 +466,13 @@ const mediaEnv = {
 const adminHeaders = tokenHeaders;
 const { onRequestGet: getImage } = await import("../functions/api/images/[id].js");
 const { onRequestGet: getRawImage } = await import("../functions/api/raw/[id].js");
+const { onRequestGet: getLargeImage } = await import("../functions/api/large/[id].js");
 const { onRequestGet: getThumbnail } = await import("../functions/api/thumb/[id].js");
 const privateMetaResponse = await getImage({ request: new Request("https://example.com/api/images/private-image"), params: { id: "private-image" }, env: mediaEnv });
 const privateRawResponse = await getRawImage({ request: new Request("https://example.com/api/raw/private-image"), params: { id: "private-image" }, env: mediaEnv });
+const privateLargeResponse = await getLargeImage({ request: new Request("https://example.com/api/large/private-image"), params: { id: "private-image" }, env: mediaEnv });
 const privateThumbResponse = await getThumbnail({ request: new Request("https://example.com/api/thumb/private-image"), params: { id: "private-image" }, env: mediaEnv });
-assert([privateMetaResponse, privateRawResponse, privateThumbResponse].every((response) => response.status === 404), "anonymous private metadata and media should all return 404");
+assert([privateMetaResponse, privateRawResponse, privateLargeResponse, privateThumbResponse].every((response) => response.status === 404), "anonymous private metadata and media should all return 404");
 const adminRawResponse = await getRawImage({
   request: new Request("https://example.com/api/raw/private-image", { headers: adminHeaders }),
   params: { id: "private-image" },
@@ -489,13 +491,15 @@ const sharedMetaResponse = await getImage({
 });
 const sharedMeta = await sharedMetaResponse.json();
 const sharedRawResponse = await getRawImage({ request: new Request(`https://example.com/api/raw/private-image?share=${mediaShareToken}`), params: { id: "private-image" }, env: mediaEnv });
+const sharedLargeResponse = await getLargeImage({ request: new Request(`https://example.com/api/large/private-image?share=${mediaShareToken}`), params: { id: "private-image" }, env: mediaEnv });
 const sharedThumbResponse = await getThumbnail({ request: new Request(`https://example.com/api/thumb/private-image?share=${mediaShareToken}`), params: { id: "private-image" }, env: mediaEnv });
-assert([sharedMetaResponse, sharedRawResponse, sharedThumbResponse].every((response) => response.status === 200), "valid share tokens should open metadata, raw images, and thumbnails");
-assert(sharedMeta.image.rawUrl.includes("share=") && sharedMeta.image.thumbnailUrl.includes("share=") && sharedMeta.image.pageUrl.includes("share="), "shared metadata should preserve the token in every image URL");
+assert([sharedMetaResponse, sharedRawResponse, sharedLargeResponse, sharedThumbResponse].every((response) => response.status === 200), "valid share tokens should open metadata, raw images, large images, and thumbnails");
+assert(sharedMeta.image.rawUrl.includes("share=") && sharedMeta.image.largeUrl.includes("share=") && sharedMeta.image.thumbnailUrl.includes("share=") && sharedMeta.image.pageUrl.includes("share="), "shared metadata should preserve the token in every image URL");
 assert(!JSON.stringify(sharedMeta).includes("shareTokenHash"), "shared metadata must not expose the stored hash");
-assert(sharedRawResponse.headers.get("cache-control") === "private, no-store", "shared media should not enter public caches");
+assert(sharedRawResponse.headers.get("cache-control") === "private, no-store" && sharedLargeResponse.headers.get("cache-control") === "private, no-store", "shared media should not enter public caches");
 const wrongShareResponse = await getRawImage({ request: new Request("https://example.com/api/raw/private-image?share=wrong"), params: { id: "private-image" }, env: mediaEnv });
-assert(wrongShareResponse.status === 404, "invalid share tokens should return 404");
+const wrongLargeShareResponse = await getLargeImage({ request: new Request("https://example.com/api/large/private-image?share=wrong"), params: { id: "private-image" }, env: mediaEnv });
+assert(wrongShareResponse.status === 404 && wrongLargeShareResponse.status === 404, "invalid share tokens should return 404");
 
 const form = new FormData();
 form.set("image", new File(["<svg/>"], "attack.svg", { type: "image/svg+xml" }));
@@ -604,6 +608,24 @@ for (let attempt = 0; attempt < 5; attempt += 1) {
 const blockedResult = await authenticateAdmin(blockedRequest, { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: blockedRateBucket });
 assert(!blockedResult.ok, "login attempts beyond the shared limit should be blocked");
 assert(blockedResult.reason === "rate-limited", "a rate-limited login must be reported as rate-limited so the endpoint can answer 429 instead of 401");
+
+const { onRequestGet: getImagePage } = await import("../functions/i/[id].js");
+const ogTemplate = '<!doctype html><html><head><title>Lucia Image</title><meta property="og:title" content="Lucia Image"><meta property="og:description" content="default"><meta property="og:url" content="https://bonvoyage.dpdns.org"></head><body><div id="app"></div></body></html>';
+const ogMetas = new Map([
+  ["meta/pub-1.json", { id: "pub-1", name: "sunset.jpg", width: 1920, height: 1080, tags: ["日落"], visibility: "public" }],
+  ["meta/priv-1.json", { id: "priv-1", name: "secret-photo.jpg", width: 800, height: 600, tags: ["私密"], visibility: "private" }],
+  ["meta/unl-1.json", { id: "unl-1", name: "unlisted-photo.jpg", width: 800, height: 600, tags: ["链接"], visibility: "unlisted" }],
+]);
+const ogEnv = {
+  ASSETS: { fetch: async () => new Response(ogTemplate, { headers: { "content-type": "text/html; charset=utf-8" } }) },
+  IMAGE_BUCKET: { get: async (key) => (ogMetas.has(key) ? { json: async () => structuredClone(ogMetas.get(key)) } : null) },
+};
+const publicPageHtml = await (await getImagePage({ request: new Request("https://bonvoyage.dpdns.org/i/pub-1"), params: { id: "pub-1" }, env: ogEnv })).text();
+assert(publicPageHtml.includes('property="og:image" content="https://bonvoyage.dpdns.org/api/large/pub-1"'), "public /i/:id should inject og:image pointing to /api/large/:id");
+const privatePageHtml = await (await getImagePage({ request: new Request("https://bonvoyage.dpdns.org/i/priv-1"), params: { id: "priv-1" }, env: ogEnv })).text();
+const unlistedPageHtml = await (await getImagePage({ request: new Request("https://bonvoyage.dpdns.org/i/unl-1?share=abc"), params: { id: "unl-1" }, env: ogEnv })).text();
+assert(!privatePageHtml.includes("secret-photo.jpg") && !privatePageHtml.includes("og:image"), "private /i/:id must not leak image metadata or og:image");
+assert(!unlistedPageHtml.includes("unlisted-photo.jpg") && !unlistedPageHtml.includes("og:image"), "unlisted /i/:id must not leak image metadata or og:image");
 
 console.log("self-check passed");
 

@@ -169,6 +169,28 @@ test("a non-numeric limit falls back to the default page size instead of an empt
   assert.equal(data.total, 3);
 });
 
+test("list backfills largeUrl for legacy index entries without it", async () => {
+  const bucket = seededBucket([{
+    id: "image-legacy",
+    name: "photo.jpg",
+    uploadedAt: "2026-07-21T00:00:00.000Z",
+    tags: [],
+    collectionIds: [],
+    visibility: "public",
+    hidden: false,
+  }]);
+  const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
+
+  const response = await onRequestGet({
+    request: new Request("https://example.com/api/images"),
+    env,
+  });
+  const data = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(data.images[0].largeUrl, "/api/large/image-legacy");
+});
+
 test("an unknown cursor is rejected instead of silently restarting at page 1 (B-15)", async () => {
   const bucket = seededBucket(publicIndexFixture(3));
   const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
@@ -246,4 +268,136 @@ test("search survives index entries without a name (B-14)", async () => {
   const stored = JSON.parse(String(bucket.objects.get(INDEX_KEY)));
   assert.equal(stored[0].name, "");
   assert.equal(typeof stored[0].uploadedAt, "string");
+});
+
+test("POST accepts a valid WebP thumbnail and stores it under a .webp key (P1-1)", async () => {
+  const bucket = createBucket();
+  const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
+  const webp = new Uint8Array([
+    0x52, 0x49, 0x46, 0x46,
+    0x04, 0x00, 0x00, 0x00,
+    0x57, 0x45, 0x42, 0x50,
+  ]);
+  const form = new FormData();
+  form.set("image", new File([jpeg()], "photo.jpg", { type: "image/jpeg" }));
+  form.set("thumbnail", new File([webp], "thumb.webp", { type: "image/webp" }));
+
+  const response = await onRequestPost({ request: await adminRequest(env, form), env });
+  const data = await response.json();
+
+  assert.equal(response.status, 201);
+  const metaKey = `meta/${data.image.id}.json`;
+  const meta = JSON.parse(String(bucket.objects.get(metaKey)));
+  assert.equal(meta.thumbnailKey, `thumbs/${data.image.id}/${data.image.id}.webp`);
+  assert.equal(meta.thumbnailContentType, "image/webp");
+  assert.equal(bucket.objects.has(meta.thumbnailKey), true);
+  assert.equal(data.tagsWarning, null);
+});
+
+test("POST rejects oversized Content-Length with 413 before parsing formData", async () => {
+  const bucket = createBucket();
+  const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
+  const token = await createAdminToken(env);
+  let formDataCalled = false;
+  const request = new Request("https://example.com/api/images", {
+    method: "POST",
+    headers: {
+      "x-admin-token": token,
+      "content-length": String(3 * (25 + 2) * 1024 * 1024 + 256 * 1024 + 1),
+    },
+  });
+  request.formData = async () => {
+    formDataCalled = true;
+    throw new Error("formData must not be called for oversized Content-Length");
+  };
+
+  const response = await onRequestPost({ request, env });
+  assert.equal(response.status, 413);
+  assert.equal(formDataCalled, false);
+});
+
+test("POST normalizes invalid dimensions to null", async () => {
+  const bucket = createBucket();
+  const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
+  const form = new FormData();
+  form.set("manifest", JSON.stringify([
+    { clientId: "c-1", width: -10, height: 12.5 },
+    { clientId: "c-2", width: 1e308, height: 0 },
+  ]));
+  form.set("image-0", new File([jpeg(0)], "a.jpg", { type: "image/jpeg" }));
+  form.set("image-1", new File([jpeg(1)], "b.jpg", { type: "image/jpeg" }));
+
+  const response = await onRequestPost({ request: await adminRequest(env, form), env });
+  const data = await response.json();
+
+  assert.equal(response.status, 201);
+  assert.equal(data.images[0].image.width, null);
+  assert.equal(data.images[0].image.height, null);
+  assert.equal(data.images[1].image.width, null);
+  assert.equal(data.images[1].image.height, null);
+});
+
+test("POST rejects clientId containing newline with 400", async () => {
+  const bucket = createBucket();
+  const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
+  const form = new FormData();
+  form.set("manifest", JSON.stringify([{ clientId: "bad\nid", width: 100, height: 100 }]));
+  form.set("image-0", new File([jpeg()], "a.jpg", { type: "image/jpeg" }));
+
+  const response = await onRequestPost({ request: await adminRequest(env, form), env });
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "Invalid upload client id" });
+});
+
+test("POST sanitizes control characters and truncates filename to 200 code points", async () => {
+  const bucket = createBucket();
+  const env = { ADMIN_PASSWORD: "secret", IMAGE_BUCKET: bucket };
+  const rawName = `  \u0000\r\n${"😀".repeat(210)}.png  `;
+  const form = new FormData();
+  form.set("image", new File([jpeg()], rawName, { type: "image/jpeg" }));
+
+  const response = await onRequestPost({ request: await adminRequest(env, form), env });
+  const data = await response.json();
+
+  assert.equal(response.status, 201);
+  assert.equal(Array.from(data.image.name).length, 200);
+  assert.equal(/[\u0000-\u001f\u007f]/.test(data.image.name), false);
+});
+
+test("fillTagsInBackground skips writing meta when original image was deleted", async () => {
+  const bucket = createBucket();
+  let metaPutCount = 0;
+  let capturedMetaKey = "";
+  const basePut = bucket.put.bind(bucket);
+  bucket.put = async (key, body) => {
+    if (key.startsWith("meta/") && key !== INDEX_KEY && key !== INDEX_STAMP_KEY) {
+      metaPutCount += 1;
+      capturedMetaKey = key;
+    }
+    return basePut(key, body);
+  };
+  bucket.head = async () => null;
+  const env = {
+    ADMIN_PASSWORD: "secret",
+    IMAGE_BUCKET: bucket,
+    AI: {
+      run: async (_model, input) => (input.prompt === "agree" ? {} : { response: { tags: ["风景", "天空"] } }),
+    },
+  };
+  const form = new FormData();
+  form.set("image", new File([jpeg()], "photo.jpg", { type: "image/jpeg" }));
+  form.set("thumbnail", new File([jpeg()], "thumb.jpg", { type: "image/jpeg" }));
+
+  const pending = [];
+  const response = await onRequestPost({
+    request: await adminRequest(env, form),
+    env,
+    waitUntil: (promise) => pending.push(promise),
+  });
+  assert.equal(response.status, 201);
+  assert.equal(pending.length, 1);
+
+  await Promise.all(pending);
+  assert.equal(metaPutCount, 1, "background tagger must not recreate or rewrite meta when head(imageKey) is null");
+  assert.deepEqual(JSON.parse(String(bucket.objects.get(capturedMetaKey))).tags, []);
 });

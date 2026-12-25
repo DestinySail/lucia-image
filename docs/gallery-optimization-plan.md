@@ -31,7 +31,7 @@ oshiastra 的页面首屏 JS + CSS + HTML 实测约 **775 KB（压缩后）**（
 | P0-4 | 瀑布流列宽重算防抖 / rAF 节流 | P0 | `src/components/GalleryGrid.vue` | 拖动窗口、移动端地址栏伸缩时减少重排与卡顿 | 约 10 余行；风险低 |
 | P1-1 | 缩略图优先编码 WebP（JPEG 回退） | P1 | `src/stores/images.ts`、`functions/api/images/index.js`、相关测试 | 同画质体积约降 25–35%（未在项目样本实测），列表流量与 R2 占用下降 | 约 15 行 + 测试更新；旧图无需迁移，风险低 |
 | P1-2 | 灯箱补元信息栏（名称/尺寸/体积/标签） | P1 | `src/composables/usePhotoSwipe.ts`、`src/components/GalleryGrid.vue`、`src/assets/main.css` | 灯箱内直接可读关键信息，体验对齐参考站 | 约 20–30 行；需注意 XSS 转义与移动端样式 |
-| P1-3 | 卡片/灯箱 `draggable="false"` + PhotoSwipe `preload: [1,0]` | P1 | `src/components/ImageMedia.vue`、`src/composables/usePhotoSwipe.ts` | 避免拖拽触发原生拖影/链接拖动；翻页更顺 | 2 行；多预取 1 张图，流量可控 |
+| P1-3 | 卡片/灯箱 `draggable="false"` + PhotoSwipe `preload: [0,1]` | P1 | `src/components/ImageMedia.vue`、`src/composables/usePhotoSwipe.ts` | 避免拖拽触发原生拖影/链接拖动；翻页更顺 | 2 行；仅预取下一张公开大图，受保护邻居保持缩略图/占位符 |
 | P1-4 | 灯箱轻量过渡/渐进显示（现有能力核对） | P1（核对项） | `src/composables/usePhotoSwipe.ts`、`src/components/ImageMedia.vue` | 无新增收益，确认不重复下载缩略图即可 | **核对后无需改造** |
 | P2-1 | 缩略图两档 `srcset` | P2 | 上传流程、meta、`ImageMedia.vue` | 移动端按 DPR/列宽取更小图 | 中等；P1-1 后视流量决定 |
 | P2-2 | SPA 首屏静态骨架 | P2 | `index.html`、`src/assets/main.css` | 感知速度提升 | 低 |
@@ -245,4 +245,10 @@ function scrollToTop() {
   1. Cloudflare 账户 `cf.image` 的套餐与配额/计费状态（决定 P0-2 采用方案 A 还是方案 B）；
   2. 若采用方案 A，需确认公开图 `large` 响应经 `cf.image` 按 `Accept` 输出 AVIF/WebP 的行为符合预期，且动图（GIF/WebP）回源不被转换；
   3. 受保护图（private / unlisted）在 P0-2 中保持现有 blob / raw 流程，不输出 `large`，需在测试中覆盖。
-- **建议实施顺序**：先做 P0-3、P0-1、P0-4（低风险、可独立上线），再评估或确认 `cf.image` 配额后实施 P0-2，最后做 P1 系列；每项完成后同步 `scripts/self-check.js` 与相关测试。
+- **已按落地核查修正（2026-12-25）**：
+  - **P0-1**：除 `loading="eager"` 与首图 `fetchpriority="high"` 外，管理员首屏私密图在 `eager` 时跳过 `IntersectionObserver` 直接拉取 `blob:`。
+  - **P0-2**：`functions/api/images/[id].js` 对 `largeUrl` 同步注入 `?share=`；`ImageDetail.vue` 改用 `source="large"`；`GalleryGrid.vue` 对大于 1600px 的非 GIF/WebP 公开图同步缩放 `data-pswp-width`/`data-pswp-height`；`/api/large/[id]` 内部 `fetch` 去除 `cacheEverything` 与 `cacheTtl`，由外层 `caches.default` 与 `purgeImageCaches`（`raw`/`thumb`/`large`）统一托管。
+  - **P0-4**：`@yeger/vue-masonry-wall@6.1.4` 内部已自带 `ResizeObserver` 防抖；实际改动为补充 `:key-mapper="(image) => image.id"` 与 `updateViewportWidth` 的 `10px` 变化阈值。
+  - **P1-1**：上传准备阶段合并为单次图像加载 `prepareImageMedia`，WebP 回退 JPEG 时先铺白底 `#ffffff` 再编码。
+  - **P1-2**：PhotoSwipe v5 无内置 `caption` 渲染；改用 `pswp.ui.registerElement` 注册 `image-caption` 元素并通过 `textContent` 写入元信息。
+  - **P1-3**：PhotoSwipe `preload` 数组方向为 `[后退, 前进]`，仅预取下一张使用 `preload: [0, 1]`。

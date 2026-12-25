@@ -34,9 +34,19 @@ export async function authenticateAdmin(request, env) {
   return { ok: true, reason: "ok" };
 }
 
+function signingSecret(env) {
+  if (typeof env?.ADMIN_TOKEN_SECRET === "string" && env.ADMIN_TOKEN_SECRET.trim()) {
+    return env.ADMIN_TOKEN_SECRET.trim();
+  }
+  return env.ADMIN_PASSWORD;
+}
+
 export async function createAdminToken(env) {
+  if (typeof env.ADMIN_PASSWORD !== "string" || !env.ADMIN_PASSWORD) {
+    throw new Error("ADMIN_PASSWORD is not configured");
+  }
   const expiresAt = String(Date.now() + TOKEN_TTL_MS);
-  return `${expiresAt}.${await sign(tokenPayload(expiresAt, env), env.ADMIN_PASSWORD)}`;
+  return `${expiresAt}.${await sign(tokenPayload(expiresAt, env), signingSecret(env))}`;
 }
 
 export async function isAdmin(request, env) {
@@ -47,7 +57,7 @@ export async function isAdmin(request, env) {
   const expiresAt = token.slice(0, separator);
   const signature = token.slice(separator + 1);
   if (!Number.isFinite(Number(expiresAt)) || Number(expiresAt) < Date.now()) return false;
-  return fixedStringEquals(signature, await sign(tokenPayload(expiresAt, env), env.ADMIN_PASSWORD));
+  return fixedStringEquals(signature, await sign(tokenPayload(expiresAt, env), signingSecret(env)));
 }
 
 /** HMAC payload: optional ADMIN_TOKEN_VERSION makes all previous tokens invalid without changing the password. */

@@ -33,14 +33,18 @@ export function imageCacheKey(request, kind, id) {
 /**
  * Purge every Cache API entry that can hold bytes of one image.
  *
- * The canonical (query-less) keys come from `imageCacheKey`, so they are the same URLs `raw`/`thumb`
+ * The canonical (query-less) keys come from `imageCacheKey`, so they are the same URLs `raw`/`thumb`/`large`
  * read and write. The current `?v=` thumbnail variant is deleted as well: entries written before the
  * key was normalized are still keyed by the full URL after a deploy, and stale ones must not survive.
+ *
+ * @param {Request} request
+ * @param {string} id
+ * @param {{ thumbnailVersion?: string; env?: Record<string, any> }} [options]
  */
 export async function purgeImageCaches(request, id, { thumbnailVersion, env } = {}) {
   if (typeof caches === "undefined" || !request?.url || !id) return;
 
-  const urls = new Set(["raw", "thumb"].map((kind) => imageCacheKey(request, kind, id).url));
+  const urls = new Set(["raw", "thumb", "large"].map((kind) => imageCacheKey(request, kind, id).url));
   if (thumbnailVersion) {
     urls.add(new URL(`/api/thumb/${id}?v=${encodeURIComponent(thumbnailVersion)}`, request.url).href);
   }

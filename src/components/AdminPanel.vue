@@ -2,7 +2,6 @@
 import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 import { Trash2Icon, UploadCloudIcon, CheckCircleIcon, XCircleIcon, ImageIcon } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
 import { useImagesStore } from "../stores/images";
 import { formatSize } from "../utils/format";
 import ImageMedia from "./ImageMedia.vue";
@@ -172,6 +171,11 @@ const totalCount = computed(() => successCount.value + failedCount.value);
       </div>
     </div>
 
+    <div v-if="store.uploading || store.hasRetryableUploads" class="flex shrink-0 items-center justify-center gap-2">
+      <Button v-if="store.uploading" variant="outline" size="sm" type="button" @click="store.cancelUpload()">取消上传</Button>
+      <Button v-if="!store.uploading && store.hasRetryableUploads" variant="outline" size="sm" type="button" @click="store.retryFailedUploads()">重试失败项</Button>
+    </div>
+
     <!-- 历史记录 -->
     <div v-if="store.sessionImages.length" class="cfbed-history">
       <div class="cfbed-history-header">
@@ -193,7 +197,7 @@ const totalCount = computed(() => successCount.value + failedCount.value);
             <CopyLinks :image="image" />
           </div>
           <div class="cfbed-file-actions">
-            <Button variant="destructive" size="icon-xs" type="button" :disabled="image.demo" @click="deleteImage(image)">
+            <Button variant="destructive" size="icon-xs" type="button" @click="deleteImage(image)">
               <Trash2Icon class="size-3.5" />
             </Button>
           </div>

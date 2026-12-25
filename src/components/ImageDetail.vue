@@ -2,20 +2,18 @@
 import type { ImageItem } from "../types";
 import { absoluteUrl, formatSize } from "../utils/format";
 import ImageMedia from "./ImageMedia.vue";
+import { useCopy } from "../composables/useCopy";
 import { useImagesStore } from "../stores/images";
 
 const props = defineProps<{
   image: ImageItem;
 }>();
 const store = useImagesStore();
+const { copyText } = useCopy();
 
 const emit = defineEmits<{
   close: [];
 }>();
-
-function copy(text: string) {
-  navigator.clipboard.writeText(text);
-}
 
 async function downloadImage() {
   if (props.image.visibility === "public" || props.image.rawUrl.includes("share=")) {
@@ -43,7 +41,7 @@ function triggerDownload(url: string) {
       关闭
     </button>
     <div class="image-stage">
-      <ImageMedia :image="image" class-name="selected-art" source="raw" />
+      <ImageMedia :image="image" class-name="selected-art" source="large" />
     </div>
     <div class="image-info">
       <div>
@@ -51,10 +49,10 @@ function triggerDownload(url: string) {
         <p>{{ image.width || "?" }} x {{ image.height || "?" }} · {{ formatSize(image.size) }}</p>
       </div>
       <div class="actions">
-        <button v-if="image.visibility === 'public' || image.pageUrl.includes('share=')" class="button primary" type="button" @click="copy(absoluteUrl(image.pageUrl))">
+        <button v-if="image.visibility === 'public' || image.pageUrl.includes('share=')" class="button primary" type="button" @click="copyText(absoluteUrl(image.pageUrl), '已复制分享页链接')">
           复制分享页
         </button>
-        <button v-if="image.visibility === 'public' || image.rawUrl.includes('share=')" class="button" type="button" @click="copy(absoluteUrl(image.rawUrl))">
+        <button v-if="image.visibility === 'public' || image.rawUrl.includes('share=')" class="button" type="button" @click="copyText(absoluteUrl(image.rawUrl), '已复制原图链接')">
           复制原图链接
         </button>
         <button class="button" type="button" @click="downloadImage">下载原图</button>

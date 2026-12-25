@@ -32,6 +32,7 @@ test("projectImage owns the complete list and detail field set", () => {
     uploadedAt: "2026-07-21T00:00:00.000Z",
     contentType: "image/jpeg",
     thumbnailUrl: "/api/thumb/image-1?v=128",
+    largeUrl: "/api/large/image-1",
     rawUrl: "/api/raw/image-1",
     pageUrl: "/i/image-1",
   });

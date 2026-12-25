@@ -13,7 +13,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "deploy": "pnpm build && node scripts/deploy.mjs",
     "smoke:live": "node scripts/smoke-live.mjs",
-    "check": "pnpm test && vue-tsc --noEmit && node scripts/self-check.js"
+    "check": "pnpm test && vue-tsc --noEmit && tsc -p tsconfig.functions.json && node scripts/self-check.js"
   },
   "dependencies": {
     "@lucide/vue": "^1.23.0",

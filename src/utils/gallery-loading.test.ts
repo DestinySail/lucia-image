@@ -8,6 +8,7 @@ import {
   createGalleryLoadGate,
   loadAuthenticatedThumbnail,
   mergeImagePage,
+  reconcileAuthenticatedThumbnails,
   releaseAuthenticatedThumbnails,
   resetAuthenticatedThumbnailLru,
   shouldLoadMore,
@@ -257,4 +258,118 @@ test("touching a cached thumbnail keeps it from being the next LRU eviction", as
   assert.equal(revoked.length, 1);
   assert.ok(images[0].authenticatedThumbnailUrl);
   assert.equal(images[1].authenticatedThumbnailUrl, undefined);
+});
+
+test("reconcileAuthenticatedThumbnails keeps matching blob URLs and transfers LRU ownership", async () => {
+  const revoked: string[] = [];
+  let counter = 0;
+  globalThis.fetch = async () =>
+    new Response(new Blob(["thumb"], { type: "image/jpeg" }), {
+      headers: { "content-type": "image/jpeg" },
+    });
+  URL.createObjectURL = () => `blob:reconciled-${counter++}`;
+  URL.revokeObjectURL = (url) => revoked.push(url);
+
+  const prevKept: { id: string; thumbnailUrl?: string; authenticatedThumbnailUrl?: string } = {
+    id: "keep",
+    thumbnailUrl: "/api/thumb/keep?v=1",
+  };
+  const prevRemoved: { id: string; thumbnailUrl?: string; authenticatedThumbnailUrl?: string } = {
+    id: "remove",
+    thumbnailUrl: "/api/thumb/remove?v=1",
+  };
+  await loadAuthenticatedThumbnail(prevKept, "/api/thumb/keep?v=1", "token", new AbortController().signal);
+  await loadAuthenticatedThumbnail(prevRemoved, "/api/thumb/remove?v=1", "token", new AbortController().signal);
+  const keptUrl = prevKept.authenticatedThumbnailUrl;
+  const removedUrl = prevRemoved.authenticatedThumbnailUrl;
+
+  const nextKept: { id: string; thumbnailUrl?: string; authenticatedThumbnailUrl?: string } = {
+    id: "keep",
+    thumbnailUrl: "/api/thumb/keep?v=1",
+  };
+  const nextAdded: { id: string; thumbnailUrl?: string; authenticatedThumbnailUrl?: string } = {
+    id: "add",
+    thumbnailUrl: "/api/thumb/add?v=1",
+  };
+
+  reconcileAuthenticatedThumbnails([prevKept, prevRemoved], [nextKept, nextAdded]);
+
+  assert.equal(nextKept.authenticatedThumbnailUrl, keptUrl);
+  assert.equal(prevKept.authenticatedThumbnailUrl, undefined);
+  assert.equal(prevRemoved.authenticatedThumbnailUrl, undefined);
+  assert.equal(nextAdded.authenticatedThumbnailUrl, undefined);
+  assert.deepEqual(revoked, [removedUrl]);
+  assert.equal(authenticatedThumbnailLruSize(), 1);
+
+  releaseAuthenticatedThumbnails([nextKept]);
+  assert.deepEqual(revoked, [removedUrl, keptUrl]);
+  assert.equal(nextKept.authenticatedThumbnailUrl, undefined);
+  assert.equal(authenticatedThumbnailLruSize(), 0);
+});
+
+test("reconcileAuthenticatedThumbnails evicts transferred entries through the new object reference", async () => {
+  const revoked: string[] = [];
+  let counter = 0;
+  globalThis.fetch = async () =>
+    new Response(new Blob(["thumb"], { type: "image/jpeg" }), {
+      headers: { "content-type": "image/jpeg" },
+    });
+  URL.createObjectURL = () => `blob:lru-${counter++}`;
+  URL.revokeObjectURL = (url) => revoked.push(url);
+
+  const prev = Array.from({ length: AUTH_THUMB_LIMIT }, (_, index) => ({
+    id: `img-${index}`,
+    thumbnailUrl: `/api/thumb/${index}?v=1`,
+  } as { id: string; thumbnailUrl?: string; authenticatedThumbnailUrl?: string }));
+  for (const image of prev) {
+    await loadAuthenticatedThumbnail(image, image.thumbnailUrl!, "token", new AbortController().signal);
+  }
+  const firstUrl = prev[0].authenticatedThumbnailUrl;
+
+  const next = prev.map((image) => ({
+    id: image.id,
+    thumbnailUrl: image.thumbnailUrl,
+  } as { id: string; thumbnailUrl?: string; authenticatedThumbnailUrl?: string }));
+  reconcileAuthenticatedThumbnails(prev, next);
+
+  assert.equal(authenticatedThumbnailLruSize(), AUTH_THUMB_LIMIT);
+  assert.deepEqual(revoked, []);
+
+  const extra: { id: string; thumbnailUrl?: string; authenticatedThumbnailUrl?: string } = {
+    id: "extra",
+    thumbnailUrl: "/api/thumb/extra?v=1",
+  };
+  await loadAuthenticatedThumbnail(extra, extra.thumbnailUrl!, "token", new AbortController().signal);
+
+  assert.equal(authenticatedThumbnailLruSize(), AUTH_THUMB_LIMIT);
+  assert.deepEqual(revoked, [firstUrl]);
+  assert.equal(next[0].authenticatedThumbnailUrl, undefined);
+  assert.ok(next[1].authenticatedThumbnailUrl);
+});
+
+test("reconcileAuthenticatedThumbnails revokes stale blob when thumbnailUrl version changes", async () => {
+  const revoked: string[] = [];
+  globalThis.fetch = async () =>
+    new Response(new Blob(["thumb"], { type: "image/jpeg" }), {
+      headers: { "content-type": "image/jpeg" },
+    });
+  URL.createObjectURL = () => "blob:old-version";
+  URL.revokeObjectURL = (url) => revoked.push(url);
+
+  const prev: { id: string; thumbnailUrl?: string; authenticatedThumbnailUrl?: string } = {
+    id: "same-id",
+    thumbnailUrl: "/api/thumb/same-id?v=1",
+  };
+  await loadAuthenticatedThumbnail(prev, prev.thumbnailUrl!, "token", new AbortController().signal);
+
+  const next: { id: string; thumbnailUrl?: string; authenticatedThumbnailUrl?: string } = {
+    id: "same-id",
+    thumbnailUrl: "/api/thumb/same-id?v=2",
+  };
+  reconcileAuthenticatedThumbnails([prev], [next]);
+
+  assert.equal(next.authenticatedThumbnailUrl, undefined);
+  assert.equal(prev.authenticatedThumbnailUrl, undefined);
+  assert.deepEqual(revoked, ["blob:old-version"]);
+  assert.equal(authenticatedThumbnailLruSize(), 0);
 });

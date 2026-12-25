@@ -18,7 +18,7 @@ pnpm build            # 类型检查 + Vite 构建到 dist/
 pnpm test             # node --test 跑 src/**/*.test.ts 与 functions/**/*.test.js
 pnpm deploy           # build + node scripts/deploy.mjs（wrangler pages deploy，分支固定 main）
 pnpm smoke:live       # 只读线上冒烟（默认 https://bonvoyage.dpdns.org，可用 SMOKE_BASE_URL 覆盖）
-pnpm check            # test + vue-tsc 类型检查 + scripts/self-check.js 自检
+pnpm check            # test + vue-tsc + tsc -p tsconfig.functions.json + scripts/self-check.js 自检
 ```
 
 > **部署说明**: Cloudflare Pages 生产分支是 `main`，本地工作分支也是 `main`（`git branch` 实测）。`pnpm deploy` 先构建，再由 `scripts/deploy.mjs` 调 wrangler 发布，分支固定 `main`；Pages 项目名按 `CF_PAGES_PROJECT` 环境变量 → 本地 `wrangler.toml` 的 `name` → 默认 `lucia-image` 的顺序解析。部署后访问 `https://bonvoyage.dpdns.org`，等待 1-2 分钟边缘生效，再跑一次 `pnpm smoke:live`。
@@ -62,10 +62,11 @@ pnpm check            # test + vue-tsc 类型检查 + scripts/self-check.js 自�
 | `PATCH /api/collections` | `api/collections.js` | 改名 / 改可见性（body 带 `id`；改可见性会级联更新成员图的 meta 与索引） |
 | `DELETE /api/collections` | `api/collections.js` | 删除合集（body 带 `id`），同时把该合集从成员图的 `collectionIds` 移除 |
 | `GET /api/raw/[id]` | `api/raw/[id].js` | 原图直链；公开图走 Cache API，私密图 `no-store` |
-| `GET /api/thumb/[id]` | `api/thumb/[id].js` | 缩略图；无缩略图时用 Cloudflare Image Resizing 回源原图 |
+| `GET /api/large/[id]` | `api/large/[id].js` | 灯箱大图档（1600px）；公开 JPEG/PNG/AVIF 且宽度 > 1600 或未知时经 `cf.image` 生成确定性 WebP（不传 `cacheEverything`/`cacheTtl`），其余与非公开图直读 R2 原图 |
+| `GET /api/thumb/[id]` | `api/thumb/[id].js` | 缩略图；无缩略图时用 Cloudflare Image Resizing 回源原图（确定性 WebP） |
 | `POST /api/tags/backfill` | `api/tags/backfill.js` | 为旧图片补标签（需认证，批量处理；只写 `tags` 字段） |
 | `GET /api/health` | `api/health.js` | admin-only 只读健康检查；**非 admin 返回 404**（不是 401）；返回 `ok` / `indexCount` / `metaCount` / `drift{missing,extra}` / `stamp` / `tagsMissing` / `checkedAt` 共 7 个字段；**绝不触发重建**；`tagsMissing` 在索引缺失时为 `null` |
-| `GET /i/[id]` | `i/[id].js` | SPA fallback，返回 `index.html` |
+| `GET /i/[id]` | `i/[id].js` | SPA fallback，返回 `index.html`；仅对 `public` 图注入转义后的 OpenGraph / Twitter Card 预览标签，`private`/`unlisted` 原样返回默认壳 |
 | `GET /admin` | `admin.js` | SPA fallback，返回 `index.html` |
 
 ### R2 存储结构
@@ -75,7 +76,7 @@ meta/_index.json        # 图片列表聚合索引（列表性能关键：GET /a
 meta/{id}.json          # 图片元数据（tags, imageKey, thumbnailKey, visibility, hidden, collectionIds, 尺寸等）
 collections/_index.json # 合集列表（id / name / visibility）
 images/{id}/{name}      # 原图
-thumbs/{id}/{id}.jpg    # 缩略图（720px JPEG）
+thumbs/{id}/{id}.{webp|jpg} # 缩略图（720px，优先 WebP，回退白底 JPEG）
 auth-rate/{ipHash}/...  # 登录限流记录，按分钟分键（需配生命周期规则清理）
 ```
 
@@ -88,7 +89,7 @@ auth-rate/{ipHash}/...  # 登录限流记录，按分钟分键（需配生命周
 
 ### 标签生成流程
 
-1. 上传时前端生成 720px JPEG 缩略图（Canvas）
+1. 上传时前端单次解码图片并生成 720px 缩略图（优先 WebP，回退白底 JPEG）
 2. 缩略图随原图一起 POST 到 `/api/images`
 3. 后端先写 R2（`tags: []`）并返回 **201**；再用 `waitUntil` 后台调用 `generateTags()`（`functions/_shared/tags.js`）
 4. Workers AI 返回 3–5 个中文标签（代码上限 8 个）后写回 meta 并增量 patch 聚合索引；失败只打日志，不拖垮上传
@@ -111,11 +112,12 @@ auth-rate/{ipHash}/...  # 登录限流记录，按分钟分键（需配生命周
 - `IMAGE_BUCKET` — R2 bucket binding（bucket 名见本地 `wrangler.toml` / `wrangler.toml.example`）
 - `AI` — Workers AI binding
 - `ADMIN_PASSWORD` — 环境变量/secret，线上在 Cloudflare Pages 中配置
+- `ADMIN_TOKEN_SECRET`（可选，推荐）— 独立于登录密码的管理 token HMAC 签名密钥；未设置时回退使用 `ADMIN_PASSWORD`
 - `ADMIN_TOKEN_VERSION`（可选）— 混入管理 token HMAC；变更后全部旧 token 立即失效（紧急吊销，不必改密码）
 
 登录限流记录写入 R2 的 `auth-rate/` 前缀，同一 IP 每分钟最多 5 次；生命周期规则在 1 天后清理残留记录。
 
-公开图的 raw/thumb 使用 Cache API；visibility 降为非 public 或删除 public 图时，通过 `functions/_shared/cache.js` 的 `purgeImageCaches` 清除 raw、thumb 与当前 `?v=` 缩略图变体。
+公开图的 raw/thumb/large 使用 Cache API；visibility 降为非 public 或删除 public 图时，通过 `functions/_shared/cache.js` 的 `purgeImageCaches` 清除 raw、thumb、large 与当前 `?v=` 缩略图变体。
 
 静态资源与响应头：
 

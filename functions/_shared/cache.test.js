@@ -26,7 +26,7 @@ test("imageCacheKey drops every query so one image owns one entry per kind (C6)"
     "https://example.com/api/raw/img-1?share=deadbeef#fragment",
   ];
 
-  for (const kind of ["raw", "thumb"]) {
+  for (const kind of ["raw", "thumb", "large"]) {
     const keys = variants.map((url) => imageCacheKey(new Request(url.replace("/raw/", `/${kind}/`)), kind, "img-1").url);
     assert.deepEqual(new Set(keys), new Set([`https://example.com/api/${kind}/img-1`]));
   }
@@ -46,7 +46,7 @@ test("purgeImageCaches deletes the canonical keys imageCacheKey produces (C6)", 
   const request = new Request(`https://example.com/api/thumb/img-9?v=${crypto.randomUUID()}`);
   await purgeImageCaches(request, "img-9", { thumbnailVersion: "v7" });
 
-  for (const kind of ["raw", "thumb"]) {
+  for (const kind of ["raw", "thumb", "large"]) {
     assert.ok(
       deleted.includes(imageCacheKey(request, kind, "img-9").url),
       `purge must delete the ${kind} entry the handlers read and write`,
@@ -54,7 +54,7 @@ test("purgeImageCaches deletes the canonical keys imageCacheKey produces (C6)", 
   }
 });
 
-test("purgeImageCaches deletes raw, thumb, and versioned thumb URLs", async () => {
+test("purgeImageCaches deletes raw, thumb, large, and versioned thumb URLs", async () => {
   const deleted = [];
   globalThis.caches = {
     default: {
@@ -74,6 +74,7 @@ test("purgeImageCaches deletes raw, thumb, and versioned thumb URLs", async () =
   assert.deepEqual(deleted.sort(), [
     "https://example.com/api/raw/img-1",
     "https://example.com/api/thumb/img-1",
+    "https://example.com/api/large/img-1",
     "https://example.com/api/thumb/img-1?v=v99",
   ].sort());
 });
@@ -94,6 +95,7 @@ test("purgeImageCaches skips versioned thumb when no version is provided", async
   assert.deepEqual(deleted.sort(), [
     "https://example.com/api/raw/img-2",
     "https://example.com/api/thumb/img-2",
+    "https://example.com/api/large/img-2",
   ].sort());
 });
 

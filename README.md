@@ -36,7 +36,7 @@ Lucia Image 是一个面向个人收藏的轻量图片库。原图、缩略图�
 | --- | --- |
 | 数据归自己 | 原图、缩略图与元数据写入自己的 R2 bucket |
 | 收藏找得到 | Workers AI 自动生成 3–5 个中文标签（最多 8 个），支持文件名与标签搜索 |
-| 浏览更轻快 | 列表使用 720px JPEG 缩略图，详情与下载才读取原图 |
+| 浏览更轻快 | 列表使用 720px 缩略图（优先 WebP，回退白底 JPEG），灯箱加载 1600px 大图档，下载才读取原图 |
 | 分享可控制 | 支持公开、私密和可撤销的 unlisted 分享链接 |
 
 ## 核心能力
@@ -116,7 +116,7 @@ pnpm dlx wrangler pages project create your-pages-project --production-branch ma
 1. R2 binding：`IMAGE_BUCKET` → 你的 bucket。
 2. Workers AI binding：`AI`。
 3. 加密环境变量：`ADMIN_PASSWORD`。
-4. 可选变量：`ADMIN_TOKEN_VERSION`，修改它可立即使已签发的管理令牌失效。
+4. 可选变量：`ADMIN_TOKEN_SECRET`（推荐，独立于登录密码签发管理令牌，防止令牌泄漏后离线爆破密码）与 `ADMIN_TOKEN_VERSION`（修改它可立即使已签发的管理令牌失效）。
 
 确认本地 `wrangler.toml` 的 bucket 与 Pages 绑定一致后：
 
@@ -328,11 +328,11 @@ meta/_index.json          # 图片列表聚合索引（列表性能关键：GET 
 meta/{id}.json            # 单张图片元数据与 AI 标签
 collections/_index.json   # 合集列表
 images/{id}/{name}        # 原图
-thumbs/{id}/{id}.jpg      # 720px JPEG 缩略图
-auth-rate/{ipHash}/...   # 登录限流记录（需配生命周期规则清理）
+thumbs/{id}/{id}.{webp|jpg} # 720px 缩略图（优先 WebP，回退白底 JPEG）
+auth-rate/{ipHash}/...      # 登录限流记录（需配生命周期规则清理）
 ```
 
-图片详情页使用 `/i/:id`；原图与缩略图分别由 `/api/raw/:id`、`/api/thumb/:id` 提供。
+图片详情页使用 `/i/:id`；原图、灯箱大图档与缩略图分别由 `/api/raw/:id`、`/api/large/:id`、`/api/thumb/:id` 提供。
 
 ### 重建聚合索引
 
@@ -357,7 +357,7 @@ node scripts/rebuild-r2-index.mjs
 | `pnpm dev:pages` | 构建并启动本地 Pages Functions |
 | `pnpm test` | 运行 Node 测试 |
 | `pnpm build` | 类型检查并构建到 `dist/` |
-| `pnpm check` | 运行测试、类型检查与项目自检 |
+| `pnpm check` | 运行测试、前后端类型检查（`vue-tsc` + `tsc -p tsconfig.functions.json`）与项目自检 |
 | `pnpm deploy` | 构建并部署到 Cloudflare Pages 的 `main` 分支；项目名取自 `CF_PAGES_PROJECT` / `wrangler.toml` |
 | `pnpm smoke:live` | 只读线上冒烟测试；`SMOKE_BASE_URL` 可改目标，`--include-auth` 额外验证限流状态码 |
 

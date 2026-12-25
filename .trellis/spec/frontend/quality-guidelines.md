@@ -10,7 +10,7 @@
 
 | Command | Actual contents | Covers |
 | --- | --- | --- |
-| `pnpm check` | `pnpm test` → `vue-tsc --noEmit` → `node scripts/self-check.js` | Behaviour tests + frontend types + static assertions |
+| `pnpm check` | `pnpm test` → `vue-tsc --noEmit` → `tsc -p tsconfig.functions.json` → `node scripts/self-check.js` | Behaviour tests + frontend types + backend `checkJs` types + static assertions |
 | `pnpm build` | `vue-tsc --noEmit` + `vite build` | Types + a real bundle (chunk boundaries and Rolldown config errors only surface here) |
 
 CI (`.github/workflows/ci.yml`) runs both on `push main`, every pull request, and manual dispatch: `pnpm install --frozen-lockfile` → `pnpm check` → `pnpm build`, on Node 24 (`node --test` runs `.ts` suites directly, which needs built-in type stripping; keep it in sync with `engines.node >= 22.18`).
@@ -36,7 +36,7 @@ CI (`.github/workflows/ci.yml`) runs both on `push main`, every pull request, an
 ## Required Patterns
 
 1. **New behaviour ships with a test that goes red when the behaviour breaks.** Current baseline: mutation sampling **10/10** (ten deliberate breakages, every one caught by the gate). A passing test alone is not evidence.
-2. **`functions/` is plain JS with no type checking behind it.** `tsconfig.json` only includes `src/**/*.ts`, `src/**/*.vue`, and `vite.config.ts`, so backend behaviour is guaranteed solely by `functions/**/*.test.js` (`node:test` with an in-memory R2 double). `scripts/self-check.js` is static assertions plus a few handler smoke checks — not a substitute.
+2. **`functions/` is checked by `tsc -p tsconfig.functions.json` (`checkJs`) plus `functions/**/*.test.js`.** Ambient Workers types live in `functions/env.d.ts`, and `src/types.ts` checks `ImageItem` against `ProjectedImage` at compile time. `scripts/self-check.js` covers static invariants and a small set of handler smoke checks.
 3. **Tests live next to the code they cover.** Backend: `functions/_shared/*.test.js` and `functions/api/**/*.test.js` (17 files). Frontend pure logic: `src/utils/*.test.ts` (7 files). `pnpm test` runs both sets.
 4. **All logging goes through `functions/_shared/log.js`**: `log(level, event, fields, env)` / `logInfo` / `logWarn` / `logError`. One JSON line, fixed `level`/`event`/`ts`, a `requestId` (from `cf-ray`) on request-path events, never throws, field names redacted.
 5. **Static assets are cached by "has a content hash or not".** `/assets/*` (Vite output, hashed) → `immutable`; root images (not hashed) → `max-age=604800`, with rename-or-purge when the bytes change.

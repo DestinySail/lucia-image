@@ -6,7 +6,7 @@ const { toasts } = useToast();
 
 <template>
   <Teleport to="body">
-    <div v-if="toasts.length" class="toast-container" aria-live="polite">
+    <div class="toast-container" role="status" aria-live="polite" aria-atomic="true">
       <TransitionGroup name="toast">
         <div
           v-for="toastItem in toasts"

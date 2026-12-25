@@ -7,7 +7,9 @@ import { loadAuthenticatedThumbnail, releaseAuthenticatedThumbnails } from "../u
 const props = defineProps<{
   image: ImageItem;
   className: string;
-  source?: "thumb" | "raw";
+  source?: "thumb" | "large" | "raw";
+  eager?: boolean;
+  fetchPriority?: "high" | "low" | "auto";
 }>();
 const store = useImagesStore();
 const mediaElement = useTemplateRef<HTMLElement>("mediaElement");
@@ -17,12 +19,18 @@ let visibilityObserver: IntersectionObserver | null = null;
 const src = computed(() => (
   props.source === "raw"
     ? props.image.rawUrl
-    : props.image.thumbnailUrl || props.image.rawUrl
+    : props.source === "large"
+      ? (props.image.largeUrl || props.image.rawUrl)
+      : (props.image.thumbnailUrl || props.image.rawUrl)
 ));
 const resolvedSrc = shallowRef<string>();
 
 function armProtectedObserver() {
   visibilityObserver?.disconnect();
+  if (props.eager) {
+    canLoadProtected.value = true;
+    return;
+  }
   canLoadProtected.value = false;
   if (!("IntersectionObserver" in window) || !mediaElement.value) {
     canLoadProtected.value = true;
@@ -39,7 +47,6 @@ function armProtectedObserver() {
 /** After LRU revoke or a broken load, re-gate on intersection so scroll-back can fetch again. */
 async function onImageError() {
   resolvedSrc.value = undefined;
-  if (props.image.demo) return;
   const url = src.value || "";
   if (props.image.visibility === "public" || url.includes("share=")) return;
   // Drop a stale field if the browser rejected a blob that the registry already released.
@@ -60,7 +67,6 @@ onUnmounted(() => visibilityObserver?.disconnect());
 watch(
   [src, () => props.image.visibility, () => store.adminToken, canLoadProtected],
   async ([url, visibility, token, canLoad], _previous, onCleanup) => {
-    if (props.image.demo) return;
     if (visibility === "public" || url.includes("share=")) {
       releaseAuthenticatedThumbnails([props.image]);
       resolvedSrc.value = url;
@@ -79,19 +85,13 @@ watch(
   { immediate: true },
 );
 
-const demoStyle = computed(() => ({
-  "--photo-bg": props.image.color || "linear-gradient(135deg, #d9c6a3, #687b68)",
-  "--ratio": props.image.ratio || "4 / 3",
-}));
-
 const imageWidth = computed(() => props.image.width || 1200);
 const imageHeight = computed(() => props.image.height || 900);
 const mediaStyle = computed(() => ({ aspectRatio: `${imageWidth.value} / ${imageHeight.value}` }));
 </script>
 
 <template>
-  <div v-if="image.demo" ref="mediaElement" :class="className" :style="demoStyle"></div>
-  <div v-else-if="!resolvedSrc" ref="mediaElement" :class="className" :style="mediaStyle" aria-hidden="true"></div>
+  <div v-if="!resolvedSrc" ref="mediaElement" :class="className" :style="mediaStyle" aria-hidden="true"></div>
   <img
     v-else
     ref="mediaElement"
@@ -101,8 +101,10 @@ const mediaStyle = computed(() => ({ aspectRatio: `${imageWidth.value} / ${image
     :width="imageWidth"
     :height="imageHeight"
     :style="mediaStyle"
-    loading="lazy"
+    :loading="eager ? 'eager' : 'lazy'"
+    :fetchpriority="fetchPriority"
     decoding="async"
+    draggable="false"
     @error="onImageError"
   >
 </template>

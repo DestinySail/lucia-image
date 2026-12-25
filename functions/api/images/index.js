@@ -12,6 +12,7 @@ import {
   settleIndexBuild,
   inspectIndexDrift,
   patchIndexItem,
+  withIndexLock,
 } from "../../_shared/meta-index.js";
 
 const json = (data, status = 200) =>
@@ -51,31 +52,12 @@ async function getImageList(env, requestId) {
   }
 }
 
-// C2: 同一 isolate 内的索引提交串行化。前端批量上传本身是并发的（最多 3 个请求同时在飞），
-// 而每次 commit 都是"读整份索引 → 改 → 写整份"：不串行化时两条 commit 会互相抹掉对方的整批新图
-// （B-2 / B-21 的同族问题）。跨 isolate 仍需 CAS，那是 C3 的范围。
-let commitLock = Promise.resolve();
-
-async function withCommitLock(run) {
-  const previous = commitLock;
-  let release;
-  commitLock = new Promise((resolve) => {
-    release = resolve;
-  });
-  await previous;
-  try {
-    return await run();
-  } finally {
-    release();
-  }
-}
-
 // C2: commit 不复用 list 路径的在飞快照。
 // ①先等那个更早开始的重建落盘（否则它可能在我们之后写回不含本批新图的快照）；
 // ②索引失效时自己重新扫描（collectIndexItems 不共用 buildPromise）；
 // ③无论走哪条分支，最后都必须 merge 本批 items 并 writeIndex —— 否则新图永久不在索引里。
 async function commitIndexItems(env, newItems) {
-  return withCommitLock(async () => {
+  return withIndexLock(async () => {
     await settleIndexBuild();
     let items = await readIndex(env);
     if (!items) {
@@ -121,6 +103,11 @@ const normalizeLimit = (value) => {
   return Math.min(Math.max(parsed, 1), MAX_PAGE_SIZE);
 };
 
+// 旧版索引条目没有 largeUrl 字段；在读路径补全，避免强制触发一次全量索引重建。
+const withLargeUrl = (item) => (
+  typeof item.largeUrl === "string" ? item : { ...item, largeUrl: `/api/large/${item.id}` }
+);
+
 export async function onRequestGet({ env, request }) {
   const url = new URL(request.url);
   const requestId = requestIdOf(request);
@@ -152,15 +139,51 @@ export async function onRequestGet({ env, request }) {
     startIndex = cursorIndex + 1;
   }
 
-  const page = filtered.slice(startIndex, startIndex + limit);
+  const page = filtered.slice(startIndex, startIndex + limit).map(withLargeUrl);
   const hasMore = startIndex + limit < total;
   const nextCursor = hasMore && page.length ? page[page.length - 1].id : null;
 
   return json({ images: page, cursor: nextCursor, hasMore, total });
 }
 
+/**
+ * @typedef {{
+ *   clientId: string;
+ *   pub: import("../../_shared/image-projection.js").ProjectedImage;
+ *   meta: Record<string, any>;
+ *   metaKey: string;
+ *   tagsWarning: string | null;
+ *   thumbnailBytes: ArrayBuffer | null;
+ *   thumbnailType: string | null;
+ * }} UploadSuccess
+ * @typedef {{ clientId: string; error: string; status: number }} UploadFailure
+ */
+
+/**
+ * @param {UploadSuccess | UploadFailure} result
+ * @returns {result is UploadSuccess}
+ */
+const isUploadSuccess = (result) => "pub" in result;
+
+function normalizeDimension(value) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : null;
+}
+
+function sanitizeFileName(name, fallback) {
+  const cleaned = String(name ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  const truncated = Array.from(cleaned).slice(0, 200).join("");
+  return truncated || fallback;
+}
+
 export async function onRequestPost({ request, env, waitUntil }) {
   if (!(await isAdmin(request, env))) return json({ error: "Unauthorized" }, 401);
+
+  const contentLength = Number(request.headers.get("content-length"));
+  const maxPayloadBytes = MAX_UPLOAD_BATCH * (MAX_IMAGE_BYTES + MAX_THUMBNAIL_BYTES) + 256 * 1024;
+  if (Number.isFinite(contentLength) && contentLength > maxPayloadBytes) {
+    return json({ error: "Payload too large" }, 413);
+  }
 
   const requestId = requestIdOf(request);
   const startedAt = Date.now();
@@ -171,6 +194,7 @@ export async function onRequestPost({ request, env, waitUntil }) {
   const validation = await Promise.all(parsed.entries.map(validateUploadEntry));
   if (!parsed.batch && validation[0]) return json({ error: validation[0] }, 400);
 
+  /** @type {Array<UploadSuccess | UploadFailure>} */
   const settled = await Promise.all(parsed.entries.map(async (entry, index) => {
     if (validation[index]) {
       return { clientId: entry.clientId, error: validation[index], status: 400 };
@@ -199,7 +223,14 @@ export async function onRequestPost({ request, env, waitUntil }) {
     }
   }));
 
-  const succeeded = settled.filter((result) => result.pub);
+  /** @type {UploadSuccess[]} */
+  const succeeded = [];
+  /** @type {UploadFailure[]} */
+  const failed = [];
+  for (const result of settled) {
+    if (isUploadSuccess(result)) succeeded.push(result);
+    else failed.push(result);
+  }
   if (succeeded.length) {
     try {
       await commitIndexItems(env, succeeded.map((result) => result.pub));
@@ -240,13 +271,13 @@ export async function onRequestPost({ request, env, waitUntil }) {
     batch: parsed.batch,
     requested: parsed.entries.length,
     succeeded: succeeded.length,
-    failed: settled.length - succeeded.length,
+    failed: failed.length,
     ms: Date.now() - startedAt,
   }, env);
 
   if (!parsed.batch) {
     const result = settled[0];
-    if (!result.pub) return json({ error: result.error }, result.status);
+    if (!isUploadSuccess(result)) return json({ error: result.error }, result.status);
     return json({ image: result.pub, tagsWarning: result.tagsWarning }, 201);
   }
 
@@ -255,10 +286,8 @@ export async function onRequestPost({ request, env, waitUntil }) {
     image: result.pub,
     tagsWarning: result.tagsWarning,
   }));
-  const errors = settled
-    .filter((result) => !result.pub)
-    .map((result) => ({ clientId: result.clientId, error: result.error }));
-  const status = images.length ? 201 : settled.some((result) => result.status === 500) ? 500 : 400;
+  const errors = failed.map((result) => ({ clientId: result.clientId, error: result.error }));
+  const status = images.length ? 201 : failed.some((result) => result.status === 500) ? 500 : 400;
   return json({ images, errors }, status);
 }
 
@@ -271,8 +300,8 @@ function parseUploadEntries(form) {
         clientId: "legacy",
         file: form.get("image"),
         thumbnail: form.get("thumbnail"),
-        width: Number(form.get("width")) || null,
-        height: Number(form.get("height")) || null,
+        width: normalizeDimension(form.get("width")),
+        height: normalizeDimension(form.get("height")),
       }],
     };
   }
@@ -292,8 +321,8 @@ function parseUploadEntries(form) {
   const entries = [];
   for (let index = 0; index < manifest.length; index += 1) {
     const item = manifest[index];
-    const clientId = typeof item?.clientId === "string" ? item.clientId.trim() : "";
-    if (!clientId || clientId.length > 128 || clientIds.has(clientId)) {
+    const clientId = typeof item?.clientId === "string" ? item.clientId : "";
+    if (!/^[\w.:-]{1,128}$/.test(clientId) || clientIds.has(clientId)) {
       return { error: "Invalid upload client id" };
     }
     clientIds.add(clientId);
@@ -301,8 +330,8 @@ function parseUploadEntries(form) {
       clientId,
       file: form.get(`image-${index}`),
       thumbnail: form.get(`thumbnail-${index}`),
-      width: Number(item.width) || null,
-      height: Number(item.height) || null,
+      width: normalizeDimension(item.width),
+      height: normalizeDimension(item.height),
     });
   }
   return { batch: true, entries };
@@ -315,7 +344,8 @@ async function validateUploadEntry({ file, thumbnail }) {
   if (!(await hasValidImageSignature(file))) return "Invalid image content";
   if (thumbnail && !(thumbnail instanceof File)) return "Invalid thumbnail";
   if (thumbnail instanceof File &&
-      (thumbnail.type !== "image/jpeg" || !thumbnail.size || thumbnail.size > MAX_THUMBNAIL_BYTES)) {
+      ((thumbnail.type !== "image/jpeg" && thumbnail.type !== "image/webp") ||
+        !thumbnail.size || thumbnail.size > MAX_THUMBNAIL_BYTES)) {
     return "Invalid thumbnail";
   }
   if (thumbnail instanceof File && !(await hasValidImageSignature(thumbnail))) return "Invalid thumbnail";
@@ -327,12 +357,14 @@ async function persistUpload(env, entry) {
   const id = crypto.randomUUID();
   const storageName = `${id}.${extensionFor(file.type)}`;
   const imageKey = `images/${id}/${storageName}`;
-  const thumbnailKey = thumbnail instanceof File ? `thumbs/${id}/${id}.jpg` : null;
+  const thumbnailKey = thumbnail instanceof File
+    ? `thumbs/${id}/${id}.${thumbnail.type === "image/webp" ? "webp" : "jpg"}`
+    : null;
   const thumbnailBytes = thumbnail instanceof File ? await thumbnail.arrayBuffer() : null;
   const tagsWarning = thumbnailBytes ? null : "未收到缩略图，跳过 AI 标签生成。";
   const meta = {
     id,
-    name: file.name || storageName,
+    name: sanitizeFileName(file.name, storageName),
     imageKey,
     thumbnailKey,
     size: file.size,
@@ -393,6 +425,7 @@ async function fillTagsInBackground({ env, requestId, metaKey, meta, thumbnailBy
     const latestObject = await env.IMAGE_BUCKET.get(metaKey);
     const latest = latestObject ? await latestObject.json() : null;
     if (!latest || latest.id !== meta.id) return;
+    if (typeof env.IMAGE_BUCKET.head === "function" && !(await env.IMAGE_BUCKET.head(latest.imageKey))) return;
 
     latest.tags = tags;
     await env.IMAGE_BUCKET.put(metaKey, JSON.stringify(latest), {

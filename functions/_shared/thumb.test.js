@@ -107,6 +107,7 @@ test("thumb fallback only asks the edge to cache public originals (B-5)", async 
   assert.equal(calls[0].init.cf?.cacheEverything, true);
   assert.equal(calls[0].init.cf?.cacheTtl, 31536000);
   assert.ok(calls[0].init.cf?.image, "public thumbnails keep Cloudflare Image Resizing");
+  assert.equal(calls[0].init.cf?.image?.format, "webp");
   assert.ok(response.headers.get("cache-control")?.includes("immutable"));
 });
 

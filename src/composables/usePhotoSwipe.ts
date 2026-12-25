@@ -3,6 +3,7 @@ import { useClipboard } from "@vueuse/core";
 import PhotoSwipeLightbox from "photoswipe/lightbox";
 import "photoswipe/style.css";
 import { useToast } from "./useToast";
+import { formatSize } from "../utils/format";
 import { buildLinks } from "../utils/links";
 
 const EMPTY_IMAGE = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
@@ -112,7 +113,7 @@ export function usePhotoSwipeGallery(
     const currentSrc = lightbox.value?.pswp?.currSlide?.content.data.src;
     const rawUrl = isProtected(link)
       ? (typeof currentSrc === "string" && currentSrc !== protectedThumbnailSource(link) ? currentSrc : "")
-      : (link.dataset.pswpSrc || link.dataset.rawUrl || link.href);
+      : (link.dataset.rawUrl || link.dataset.pswpSrc || link.href);
     if (isProtected(link) && !rawUrl) {
       toast("原图正在加载");
       return;
@@ -184,6 +185,36 @@ export function usePhotoSwipeGallery(
       html: '<span class="pswp-action-label">BBC</span>',
       onClick: () => copyFormatAndToast("bbcode"),
     });
+    pswp?.ui?.registerElement({
+      name: "image-caption",
+      appendTo: "root",
+      onInit: (el, pswpInstance) => {
+        el.className = "pswp__image-caption";
+        const update = () => {
+          const link = activeLinks[pswpInstance.currIndex] ?? null;
+          if (!link) {
+            el.textContent = "";
+            el.hidden = true;
+            return;
+          }
+          const name = link.dataset.imageName || link.dataset.downloadName || "";
+          const origW = Number(link.dataset.originalWidth) || 0;
+          const origH = Number(link.dataset.originalHeight) || 0;
+          const size = Number(link.dataset.imageSize) || 0;
+          const tags = link.dataset.imageTags || "";
+          const text = [
+            name,
+            origW && origH ? `${origW}×${origH}` : "",
+            size > 0 ? formatSize(size) : "",
+            tags,
+          ].filter(Boolean).join(" · ");
+          el.textContent = text;
+          el.hidden = !text;
+        };
+        pswpInstance.on("change", update);
+        update();
+      },
+    });
   }
 
   function init() {
@@ -193,7 +224,7 @@ export function usePhotoSwipeGallery(
       children: "a[data-pswp-width]",
       pswpModule: () => import("photoswipe"),
       wheelToZoom: true,
-      preload: [0, 0],
+      preload: [0, 1],
     });
     lightbox.value.addFilter("clickedIndex", (clickedIndex, event) => {
       const clickedLink = (event.target as Element | null)?.closest<HTMLAnchorElement>("a[data-pswp-width]");

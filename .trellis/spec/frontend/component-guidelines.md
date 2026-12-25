@@ -49,7 +49,7 @@ Required regression coverage:
 - `GalleryGrid` receives collection definitions as typed props and derives visible membership badges from `image.collectionIds`; it never writes store state.
 - Already-member images produce no PATCH. A target collection with any opposite-visibility membership conflict is disabled before submission; the Pages Function remains the final trust boundary.
 - Adding members keeps the current list/filter instead of silently navigating into the target collection. Removing from the active collection reloads that filter so removed cards disappear.
-- PhotoSwipe navigation is the complete rendered visual order, not the `data-shareable` subset. Protected items use authorized thumbnail/placeholder sources and fetch only the active original; `preload: [0, 0]` prevents adjacent original requests.
+- PhotoSwipe navigation is the complete rendered visual order, not the `data-shareable` subset. Protected items use authorized thumbnail/placeholder sources and fetch only the active original; `preload: [0, 1]` preloads only the next public slide in the forward direction while protected neighbors expose only authorized thumbnails or placeholders.
 
 Required regression coverage:
 

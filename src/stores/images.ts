@@ -10,11 +10,14 @@ import {
 import {
   canReuseGalleryList,
   mergeImagePage,
+  reconcileAuthenticatedThumbnails,
   releaseAuthenticatedThumbnails,
 } from "../utils/gallery-loading";
 import type { GalleryListDescriptor } from "../utils/gallery-loading";
 import { invalidCursorRecovery, isInvalidCursorFailure } from "../utils/gallery-load-errors";
 import { loginFailureMessage } from "../utils/login-error";
+import { createLoadSequence } from "../utils/load-sequence";
+import { hasUnexpiredTokenShape } from "../utils/session-token";
 import { validateTags } from "../utils/tag-validation";
 import { backfillSummaryMessage, shouldContinueBackfill } from "../utils/tag-backfill";
 
@@ -22,6 +25,20 @@ const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const SUPPORTED_IMAGE_TYPES = new Set(["image/avif", "image/gif", "image/jpeg", "image/png", "image/webp"]);
 const SESSION_TOKEN_KEY = "lucia_admin_token";
 const UPLOAD_BATCH_SIZE = 3;
+const loadSeq = createLoadSequence();
+let activeReplaceController: AbortController | null = null;
+let activeAppendController: AbortController | null = null;
+const failedUploadSources = new Map<string, { kind: "file"; file: File } | { kind: "url"; url: string }>();
+let activeUploadCancel: (() => void) | null = null;
+let uploadCancelled = false;
+let uploadCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelUploadCleanupTimer() {
+  if (uploadCleanupTimer !== null) {
+    clearTimeout(uploadCleanupTimer);
+    uploadCleanupTimer = null;
+  }
+}
 
 export interface UploadProgressItem {
   id: string;
@@ -29,6 +46,7 @@ export interface UploadProgressItem {
   progress: number;
   status: "pending" | "uploading" | "tagging" | "done" | "error";
   error?: string;
+  retryable?: boolean;
 }
 
 export interface ImageMetadataPatch {
@@ -82,8 +100,8 @@ export const useImagesStore = defineStore("images", {
     appendPaused(state): boolean {
       return state.appendRetry.exhausted;
     },
-    selectedImage(state): ImageItem {
-      return state.images.find((image) => image.id === state.selectedId) || state.images[0];
+    hasRetryableUploads(state): boolean {
+      return state.uploadProgressItems.some((item) => item.status === "error" && Boolean(item.retryable));
     },
   },
   actions: {
@@ -96,19 +114,26 @@ export const useImagesStore = defineStore("images", {
         return;
       }
 
-      const response = await fetch("/api/auth", {
-        method: "POST",
-        headers: { "x-admin-password": password },
-      });
+      let response: Response;
+      let data: { token?: string } | null = null;
+      try {
+        response = await fetch("/api/auth", {
+          method: "POST",
+          headers: { "x-admin-password": password },
+        });
 
-      // B-8 新契约：限流命中是 429 + Retry-After，不是"密码错误"。这里不动已有的登录态
-      // （限流不是对凭据的判定），只把"过 N 秒再来"讲清楚。
-      if (response.status === 429) {
-        this.message = loginFailureMessage(429, response.headers.get("retry-after"));
+        // B-8 新契约：限流命中是 429 + Retry-After，不是"密码错误"。这里不动已有的登录态
+        // （限流不是对凭据的判定），只把"过 N 秒再来"讲清楚。
+        if (response.status === 429) {
+          this.message = loginFailureMessage(429, response.headers.get("retry-after"));
+          return;
+        }
+
+        data = response.ok ? await response.json() : null;
+      } catch {
+        this.message = "网络异常，登录失败，请稍后重试。";
         return;
       }
-
-      const data = response.ok ? await response.json() : null;
       if (!data?.token) {
         sessionStorage.removeItem(SESSION_TOKEN_KEY);
         this.adminToken = "";
@@ -127,27 +152,45 @@ export const useImagesStore = defineStore("images", {
       }
     },
     async restoreSession() {
+      const token = sessionStorage.getItem(SESSION_TOKEN_KEY) || "";
       const wasAuthenticated = this.isAuthenticated;
-      this.adminToken = sessionStorage.getItem(SESSION_TOKEN_KEY) || "";
-      if (!this.adminToken) {
+      if (!hasUnexpiredTokenShape(token)) {
+        this.adminToken = "";
+        sessionStorage.removeItem(SESSION_TOKEN_KEY);
         this.isAuthenticated = false;
         if (wasAuthenticated) this.listStale = true;
         return;
       }
+
+      // 先同步恢复本地未过期会话，避免首屏挂载被 /api/auth 网络往返阻塞。
+      this.adminToken = token;
+      this.isAuthenticated = true;
+      if (!wasAuthenticated) this.listStale = true;
+
       try {
-        const response = await fetch("/api/auth", { headers: { "x-admin-token": this.adminToken } });
-        const data = response.ok ? await response.json() : null;
-        this.isAuthenticated = data?.authenticated === true;
+        const response = await fetch("/api/auth", { headers: { "x-admin-token": token } });
+        const data = response.ok ? await response.json().catch(() => null) : null;
+        if (this.adminToken !== token) return;
+        if (response.status === 401 || (response.ok && data?.authenticated !== true)) {
+          this.logout();
+          this.message = "登录已失效，请重新登录。";
+        }
       } catch {
-        this.isAuthenticated = false;
+        // 断网抖动时保留当前会话，待业务 API 返回 401 时统一登出。
       }
-      if (!this.isAuthenticated) {
-        this.adminToken = "";
-        sessionStorage.removeItem(SESSION_TOKEN_KEY);
-      }
-      if (wasAuthenticated !== this.isAuthenticated) this.listStale = true;
     },
     logout() {
+      activeReplaceController?.abort();
+      activeReplaceController = null;
+      activeAppendController?.abort();
+      activeAppendController = null;
+      uploadCancelled = true;
+      activeUploadCancel?.();
+      activeUploadCancel = null;
+      failedUploadSources.clear();
+      const invalidationSeq = loadSeq.beginReplace();
+      loadSeq.finish(invalidationSeq);
+      this.loading = false;
       releaseAuthenticatedThumbnails(this.images);
       sessionStorage.removeItem(SESSION_TOKEN_KEY);
       this.adminToken = "";
@@ -164,12 +207,13 @@ export const useImagesStore = defineStore("images", {
       const append = options?.append ?? false;
       const preferredId = options?.preferredId;
       const search = (options?.search || "").trim();
-      const descriptor = {
+      const requestCursor = this.nextCursor;
+      const requestDescriptor = {
         authenticated: this.isAuthenticated,
         collectionId: this.activeCollectionId,
         search,
       };
-      if (!append && options?.reuse && canReuseGalleryList(this.listDescriptor, descriptor, this.listStale)) {
+      if (!append && options?.reuse && canReuseGalleryList(this.listDescriptor, requestDescriptor, this.listStale)) {
         if (preferredId) this.selectedId = preferredId;
         return;
       }
@@ -177,18 +221,32 @@ export const useImagesStore = defineStore("images", {
       // 避免触底时静默地反复重试同一个坏请求。
       if (append && !canAttemptAppend(this.appendRetry, Date.now())) return;
 
+      const controller = new AbortController();
+      let seq: number;
+      if (append) {
+        activeAppendController = controller;
+        seq = loadSeq.beginAppend();
+      } else {
+        activeReplaceController?.abort();
+        activeAppendController?.abort();
+        activeReplaceController = controller;
+        seq = loadSeq.beginReplace();
+      }
+
       this.loading = true;
       try {
         const params = new URLSearchParams();
         params.set("limit", "24");
-        if (append && this.nextCursor) params.set("cursor", this.nextCursor);
-        if (search) params.set("search", search);
-        if (this.activeCollectionId) params.set("collection", this.activeCollectionId);
+        if (append && requestCursor) params.set("cursor", requestCursor);
+        if (requestDescriptor.search) params.set("search", requestDescriptor.search);
+        if (requestDescriptor.collectionId) params.set("collection", requestDescriptor.collectionId);
 
         const response = await fetch(`/api/images?${params}`, {
           headers: this.adminToken ? { "x-admin-token": this.adminToken } : {},
+          signal: controller.signal,
         });
         const data = await response.json().catch(() => ({}));
+        if (!loadSeq.isCurrent(seq)) return;
         if (response.status === 401) {
           this.logout();
           return;
@@ -206,11 +264,15 @@ export const useImagesStore = defineStore("images", {
         if (!response.ok || !Array.isArray(data.images)) throw new Error(data.error || "Load failed");
 
         if (!append) {
-          releaseAuthenticatedThumbnails(this.images);
           this.selectedId = preferredId || data.images[0]?.id || "";
-          this.listDescriptor = descriptor;
+          this.listDescriptor = requestDescriptor;
+          // 先让 Pinia 完成新数组响应式包装，再按代理引用转移缩略图登记项，避免 Registry 键失配。
+          const previousImages = this.images;
+          this.images = mergeImagePage(previousImages, data.images, append);
+          reconcileAuthenticatedThumbnails(previousImages, this.images);
+        } else {
+          this.images = mergeImagePage(this.images, data.images, append);
         }
-        this.images = mergeImagePage(this.images, data.images, append);
         this.listStale = false;
         // 成功拿到一页就恢复自动追加（也把失败退避清零）。
         this.appendRetry = resetAppendRetry();
@@ -219,12 +281,12 @@ export const useImagesStore = defineStore("images", {
         this.hasMoreImages = data.hasMore;
         this.totalCount = data.total || this.images.length;
 
-        if (search) {
+        if (requestDescriptor.search) {
           this.message = data.images.length
-            ? `搜索 ${search}：共 ${this.totalCount} 张匹配。`
-            : `未找到匹配 "${search}" 的图片。`;
+            ? `搜索 ${requestDescriptor.search}：共 ${this.totalCount} 张匹配。`
+            : `未找到匹配 "${requestDescriptor.search}" 的图片。`;
         } else {
-          const collection = this.collections.find((item) => item.id === this.activeCollectionId);
+          const collection = this.collections.find((item) => item.id === requestDescriptor.collectionId);
           this.message = this.images.length
             ? `${collection ? `合集“${collection.name}”：` : ""}共 ${this.totalCount} 张图片，已加载 ${this.images.length} 张。`
             : collection
@@ -232,6 +294,7 @@ export const useImagesStore = defineStore("images", {
               : this.isAuthenticated ? "图库中暂无图片。" : "暂无公开图片。";
         }
       } catch {
+        if (!loadSeq.isCurrent(seq)) return;
         if (!append) {
           this.appendRetry = resetAppendRetry();
           releaseAuthenticatedThumbnails(this.images);
@@ -247,7 +310,12 @@ export const useImagesStore = defineStore("images", {
           this.message = appendFailureMessage(this.appendRetry);
         }
       } finally {
-        this.loading = false;
+        if (append) {
+          if (activeAppendController === controller) activeAppendController = null;
+        } else if (activeReplaceController === controller) {
+          activeReplaceController = null;
+        }
+        if (!loadSeq.finish(seq)) this.loading = false;
       }
     },
     async backfillMissingTags() {
@@ -302,7 +370,7 @@ export const useImagesStore = defineStore("images", {
       if (totalUpdated) await this.loadImages();
       this.message = backfillSummaryMessage(totalUpdated, totalSkipped, totalFailed);
     },
-    async uploadUrls(urls: string[]) {
+    async uploadUrls(urls: string[], options?: { appendProgress?: boolean }) {
       const lines = urls
         .map((line) => line.trim())
         .filter(isHttpUrl);
@@ -317,23 +385,41 @@ export const useImagesStore = defineStore("images", {
         return;
       }
 
+      cancelUploadCleanupTimer();
+      uploadCancelled = false;
+      const batchAbortController = new AbortController();
+      const cancelCurrent = () => batchAbortController.abort();
+      activeUploadCancel = cancelCurrent;
+      const appendProgress = Boolean(options?.appendProgress);
+      if (!appendProgress) failedUploadSources.clear();
       const batchId = crypto.randomUUID();
+      const batchItems: UploadProgressItem[] = lines.map((url, index) => {
+        const id = `${batchId}-${index}`;
+        failedUploadSources.set(id, { kind: "url", url });
+        return {
+          id,
+          name: extractFilename(url),
+          progress: 0,
+          status: "pending" as const,
+        };
+      });
+      const batchIds = new Set(batchItems.map((item) => item.id));
+      const baseIndex = appendProgress ? this.uploadProgressItems.length : 0;
       this.uploading = true;
-      this.uploadProgressItems = lines.map((url, index) => ({
-        id: `${batchId}-${index}`,
-        name: extractFilename(url),
-        progress: 0,
-        status: "pending" as const,
-      }));
+      this.uploadProgressItems = appendProgress
+        ? [...this.uploadProgressItems, ...batchItems]
+        : batchItems;
 
       let aborted = false;
       try {
-        for (let start = 0; start < lines.length && !aborted; start += UPLOAD_BATCH_SIZE) {
+        for (let start = 0; start < lines.length && !aborted && !batchAbortController.signal.aborted; start += UPLOAD_BATCH_SIZE) {
           const pending = (await Promise.all(lines.slice(start, start + UPLOAD_BATCH_SIZE).map(async (url, offset) => {
-            const progressItem = this.uploadProgressItems[start + offset];
+            const progressItem = this.uploadProgressItems[baseIndex + start + offset];
             progressItem.status = "uploading";
             try {
-              const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+              const response = await fetch(url, {
+                signal: AbortSignal.any([AbortSignal.timeout(30_000), batchAbortController.signal]),
+              });
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
               const declaredSize = Number(response.headers.get("content-length"));
               if (declaredSize > MAX_IMAGE_BYTES) throw new Error("图片超过 25MB");
@@ -347,36 +433,48 @@ export const useImagesStore = defineStore("images", {
             } catch (e: unknown) {
               const message = e instanceof Error ? e.message : "下载失败";
               progressItem.status = "error";
-              progressItem.error = message.includes("Timeout") || message.includes("timed out") ? "下载超时" : message;
+              progressItem.error = batchAbortController.signal.aborted
+                ? "已取消"
+                : message.includes("Timeout") || message.includes("timed out")
+                  ? "下载超时"
+                  : message;
+              progressItem.retryable = true;
               return null;
             }
           }))).filter((item): item is PendingUpload => item !== null);
 
+          if (batchAbortController.signal.aborted) break;
           if (!pending.length) continue;
-          const result = await uploadImageBatch(pending, this.adminToken);
+          const result = await uploadImageBatch(pending, this.adminToken, batchAbortController.signal);
           if (result.status === 401) {
             aborted = true;
             this.logout();
             break;
           }
+          if (batchAbortController.signal.aborted && !result.images.length) break;
           applyBatchResult(pending, result, (image) => this.prependImage(image));
         }
       } finally {
-        this.uploading = false;
+        if (activeUploadCancel === cancelCurrent) {
+          activeUploadCancel = null;
+          this.uploading = false;
+        }
       }
 
       if (aborted) {
         this.message = "登录已失效，请重新登录。";
         return;
       }
+      if (batchAbortController.signal.aborted) return;
       const errCount = this.uploadProgressItems.filter((i) => i.status === "error").length;
       const okCount = this.uploadProgressItems.filter((i) => i.status === "done").length;
       this.message = `转存完成：${okCount} 条成功${errCount ? `，${errCount} 条失败` : ""}。`;
-      setTimeout(() => {
-        this.uploadProgressItems = this.uploadProgressItems.filter((item) => !!item.error);
+      uploadCleanupTimer = setTimeout(() => {
+        uploadCleanupTimer = null;
+        this.uploadProgressItems = this.uploadProgressItems.filter((item) => !batchIds.has(item.id) || !!item.error);
       }, 700);
     },
-    async uploadFiles(files: File[]) {
+    async uploadFiles(files: File[], options?: { appendProgress?: boolean }) {
       const imageFiles = files.filter((file) => SUPPORTED_IMAGE_TYPES.has(file.type) && file.size <= MAX_IMAGE_BYTES);
       const unsupportedCount = files.filter((file) => !SUPPORTED_IMAGE_TYPES.has(file.type)).length;
       const oversizedCount = files.filter((file) => SUPPORTED_IMAGE_TYPES.has(file.type) && file.size > MAX_IMAGE_BYTES).length;
@@ -394,41 +492,100 @@ export const useImagesStore = defineStore("images", {
         return;
       }
 
+      cancelUploadCleanupTimer();
+      uploadCancelled = false;
+      const batchAbortController = new AbortController();
+      const cancelCurrent = () => batchAbortController.abort();
+      activeUploadCancel = cancelCurrent;
+      const appendProgress = Boolean(options?.appendProgress);
+      if (!appendProgress) failedUploadSources.clear();
       const batchId = crypto.randomUUID();
+      const batchItems: UploadProgressItem[] = imageFiles.map((file, index) => {
+        const id = `${batchId}-${index}`;
+        failedUploadSources.set(id, { kind: "file", file });
+        return {
+          id,
+          name: file.name,
+          progress: 0,
+          status: "pending",
+        };
+      });
+      const batchIds = new Set(batchItems.map((item) => item.id));
+      const baseIndex = appendProgress ? this.uploadProgressItems.length : 0;
       this.uploading = true;
-      this.uploadProgressItems = imageFiles.map((file, index) => ({
-        id: `${batchId}-${index}`,
-        name: file.name,
-        progress: 0,
-        status: "pending",
-      }));
+      this.uploadProgressItems = appendProgress
+        ? [...this.uploadProgressItems, ...batchItems]
+        : batchItems;
       let aborted = false;
       try {
-        for (let start = 0; start < imageFiles.length && !aborted; start += UPLOAD_BATCH_SIZE) {
+        for (let start = 0; start < imageFiles.length && !aborted && !batchAbortController.signal.aborted; start += UPLOAD_BATCH_SIZE) {
           const pending = imageFiles.slice(start, start + UPLOAD_BATCH_SIZE).map((file, offset) => {
-            const progressItem = this.uploadProgressItems[start + offset];
+            const progressItem = this.uploadProgressItems[baseIndex + start + offset];
             progressItem.status = "uploading";
             return { clientId: progressItem.id, file, progressItem };
           });
-          const result = await uploadImageBatch(pending, this.adminToken);
+          const result = await uploadImageBatch(pending, this.adminToken, batchAbortController.signal);
           if (result.status === 401) {
             aborted = true;
             this.logout();
             break;
           }
+          if (batchAbortController.signal.aborted && !result.images.length) break;
           applyBatchResult(pending, result, (image) => this.prependImage(image));
         }
       } finally {
-        this.uploading = false;
+        if (activeUploadCancel === cancelCurrent) {
+          activeUploadCancel = null;
+          this.uploading = false;
+        }
       }
 
-      if (aborted) return;
+      if (aborted || batchAbortController.signal.aborted) return;
       const errCount = this.uploadProgressItems.filter((item) => item.status === "error").length;
       const okCount = this.uploadProgressItems.filter((item) => item.status === "done").length;
       this.message = `上传完成：${okCount} 张成功${errCount ? `，${errCount} 张失败` : ""}${skippedUploadSummary ? `；已跳过：${skippedUploadSummary}` : ""}。`;
-      setTimeout(() => {
-        this.uploadProgressItems = this.uploadProgressItems.filter((item) => !!item.error);
+      uploadCleanupTimer = setTimeout(() => {
+        uploadCleanupTimer = null;
+        this.uploadProgressItems = this.uploadProgressItems.filter((item) => !batchIds.has(item.id) || !!item.error);
       }, 700);
+    },
+    cancelUpload() {
+      if (!this.uploading) return;
+      uploadCancelled = true;
+      activeUploadCancel?.();
+      for (const item of this.uploadProgressItems) {
+        if (item.status === "pending" || item.status === "uploading") {
+          item.status = "error";
+          item.error = "已取消";
+          item.retryable = true;
+        }
+      }
+      this.uploading = false;
+      this.message = "上传已取消。";
+    },
+    async retryFailedUploads() {
+      if (this.uploading || !this.isAuthenticated) return;
+      const retryItems = this.uploadProgressItems.filter(
+        (item) => item.status === "error" && item.retryable && failedUploadSources.has(item.id),
+      );
+      if (!retryItems.length) return;
+
+      const retryIds = new Set(retryItems.map((item) => item.id));
+      const files: File[] = [];
+      const urls: string[] = [];
+      for (const item of retryItems) {
+        const source = failedUploadSources.get(item.id);
+        failedUploadSources.delete(item.id);
+        if (!source) continue;
+        if (source.kind === "file") files.push(source.file);
+        else urls.push(source.url);
+      }
+      this.uploadProgressItems = this.uploadProgressItems.filter((item) => !retryIds.has(item.id));
+
+      if (files.length) await this.uploadFiles(files);
+      if (urls.length && !uploadCancelled) {
+        await this.uploadUrls(urls, { appendProgress: Boolean(files.length) });
+      }
     },
     /** 上传成功后本地插入，避免再拉一遍列表 */
     prependImage(image: ImageItem) {
@@ -445,20 +602,25 @@ export const useImagesStore = defineStore("images", {
       }
     },
     clearSessionHistory() {
+      failedUploadSources.clear();
       this.sessionImages = [];
       this.uploadProgressItems = [];
     },
     async loadCollections() {
       if (!this.isAuthenticated) return;
-      const response = await fetch("/api/collections", {
-        headers: { "x-admin-token": this.adminToken },
-      });
-      if (response.status === 401) {
-        this.logout();
-        return;
+      try {
+        const response = await fetch("/api/collections", {
+          headers: { "x-admin-token": this.adminToken },
+        });
+        if (response.status === 401) {
+          this.logout();
+          return;
+        }
+        const data = response.ok ? await response.json() : { collections: [] };
+        this.collections = Array.isArray(data.collections) ? data.collections : [];
+      } catch {
+        this.message = "网络异常，合集列表加载失败。";
       }
-      const data = response.ok ? await response.json() : { collections: [] };
-      this.collections = Array.isArray(data.collections) ? data.collections : [];
     },
     async setActiveCollection(id: string, search = "") {
       this.activeCollectionId = id;
@@ -491,14 +653,20 @@ export const useImagesStore = defineStore("images", {
       return true;
     },
     async collectionRequest(method: "POST" | "PATCH" | "DELETE", body: object) {
-      const response = await fetch("/api/collections", {
-        method,
-        headers: {
-          "content-type": "application/json",
-          "x-admin-token": this.adminToken,
-        },
-        body: JSON.stringify(body),
-      });
+      let response: Response;
+      try {
+        response = await fetch("/api/collections", {
+          method,
+          headers: {
+            "content-type": "application/json",
+            "x-admin-token": this.adminToken,
+          },
+          body: JSON.stringify(body),
+        });
+      } catch {
+        this.message = "网络异常，合集操作失败。";
+        return null;
+      }
       const data = await response.json().catch(() => ({}));
       if (response.status === 401) this.logout();
       if (!response.ok) {
@@ -547,6 +715,7 @@ export const useImagesStore = defineStore("images", {
           "Image visibility conflicts with collection": "图片可见性必须与合集一致。",
           "Image visibility is controlled by its collections": "图片可见性由所属合集控制。",
           "Remove image from collections before sharing": "请先将图片移出合集，再生成单图分享链接。",
+          "Use share rotate to enable unlisted visibility": "请使用“生成分享链接”切换为仅链接可见。",
           "Tags must contain at most 20 items of 30 characters": "标签最多 20 个，每个不超过 30 个字符。",
           "Invalid JSON body": "请求内容格式不正确。",
           "Invalid visibility": "可见性取值无效。",
@@ -596,13 +765,19 @@ export const useImagesStore = defineStore("images", {
         return false;
       }
 
-      const response = await fetch(`/api/images/${id}`, {
-        method: "DELETE",
-        headers: { "x-admin-token": this.adminToken },
-      });
+      let response: Response;
+      try {
+        response = await fetch(`/api/images/${id}`, {
+          method: "DELETE",
+          headers: { "x-admin-token": this.adminToken },
+        });
+      } catch {
+        this.message = "网络异常，删除失败。";
+        return false;
+      }
 
       if (!response.ok) {
-        const data = await response.json();
+        const data = await response.json().catch(() => ({}));
         this.message = response.status === 401
           ? "登录已失效，请重新登录。"
           : data.error || "删除失败。";
@@ -638,12 +813,15 @@ function applyBatchResult(
     if (success) {
       item.progressItem.progress = 100;
       item.progressItem.status = "done";
+      item.progressItem.retryable = false;
+      failedUploadSources.delete(item.clientId);
       if (success.tagsWarning) item.progressItem.error = success.tagsWarning;
       successfulImages.push(success.image);
       continue;
     }
     item.progressItem.status = "error";
     item.progressItem.error = failed.get(item.clientId) || result.error || "上传失败";
+    item.progressItem.retryable = true;
   }
   for (const image of successfulImages.reverse()) onUploaded(image);
 }
@@ -701,59 +879,99 @@ async function readLimitedBlob(response: Response, maxBytes: number): Promise<Bl
   return new Blob(chunks, { type: contentType });
 }
 
-function getImageSize(file: File) {
-  return new Promise<{ width: number | ""; height: number | "" }>((resolve) => {
-    const img = new Image();
-    const done = (size: { width: number | ""; height: number | "" }) => {
-      URL.revokeObjectURL(img.src);
-      resolve(size);
-    };
-    img.onload = () => done({ width: img.naturalWidth, height: img.naturalHeight });
-    img.onerror = () => done({ width: "", height: "" });
-    img.src = URL.createObjectURL(file);
+interface PreparedImageMedia {
+  width: number | "";
+  height: number | "";
+  thumbnail: Blob | null;
+  thumbnailName: string;
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality: number): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), type, quality);
   });
 }
 
-function createThumbnail(file: File) {
-  return new Promise<Blob | null>((resolve) => {
+function prepareImageMedia(file: File): Promise<PreparedImageMedia> {
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => {
-      const longest = Math.max(img.naturalWidth, img.naturalHeight);
-      const scale = Math.min(1, 720 / longest);
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-      const context = canvas.getContext("2d");
-      if (!context) {
-        URL.revokeObjectURL(img.src);
-        console.warn(`[lucia-image] 无法获取 canvas context，文件: ${file.name}`);
-        resolve(null);
-        return;
+    let revoked = false;
+    const release = () => {
+      if (revoked) return;
+      revoked = true;
+      URL.revokeObjectURL(objectUrl);
+    };
+
+    img.onload = async () => {
+      const width = img.naturalWidth;
+      const height = img.naturalHeight;
+      try {
+        const longest = Math.max(width, height);
+        if (!longest) {
+          release();
+          resolve({ width: "", height: "", thumbnail: null, thumbnailName: "" });
+          return;
+        }
+        const scale = Math.min(1, 720 / longest);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        const context = canvas.getContext("2d");
+        if (!context) {
+          release();
+          console.warn(`[lucia-image] 无法获取 canvas context，文件: ${file.name}`);
+          resolve({ width, height, thumbnail: null, thumbnailName: "" });
+          return;
+        }
+        context.drawImage(img, 0, 0, canvas.width, canvas.height);
+        release();
+
+        const webpBlob = await canvasToBlob(canvas, "image/webp", 0.8);
+        if (webpBlob && webpBlob.type === "image/webp") {
+          resolve({ width, height, thumbnail: webpBlob, thumbnailName: "thumbnail.webp" });
+          return;
+        }
+
+        const whiteCanvas = document.createElement("canvas");
+        whiteCanvas.width = canvas.width;
+        whiteCanvas.height = canvas.height;
+        const whiteContext = whiteCanvas.getContext("2d");
+        if (!whiteContext) {
+          console.warn(`[lucia-image] 无法获取 JPEG 回退 canvas context，文件: ${file.name}`);
+          resolve({ width, height, thumbnail: null, thumbnailName: "" });
+          return;
+        }
+        whiteContext.fillStyle = "#ffffff";
+        whiteContext.fillRect(0, 0, whiteCanvas.width, whiteCanvas.height);
+        whiteContext.drawImage(canvas, 0, 0);
+        const jpegBlob = await canvasToBlob(whiteCanvas, "image/jpeg", 0.78);
+        if (!jpegBlob) console.warn(`[lucia-image] canvas.toBlob 返回空，文件: ${file.name}`);
+        resolve({ width, height, thumbnail: jpegBlob, thumbnailName: jpegBlob ? "thumbnail.jpg" : "" });
+      } catch {
+        release();
+        resolve({ width: width || "", height: height || "", thumbnail: null, thumbnailName: "" });
       }
-      context.drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(img.src);
-      canvas.toBlob((blob) => {
-        if (!blob) console.warn(`[lucia-image] canvas.toBlob 返回空，文件: ${file.name}`);
-        resolve(blob);
-      }, "image/jpeg", 0.78);
     };
     img.onerror = () => {
-      URL.revokeObjectURL(img.src);
+      release();
       console.warn(`[lucia-image] 图片加载失败，无法生成缩略图，文件: ${file.name}`);
-      resolve(null);
+      resolve({ width: "", height: "", thumbnail: null, thumbnailName: "" });
     };
-    img.src = URL.createObjectURL(file);
+    img.src = objectUrl;
   });
 }
 
-async function uploadImageBatch(pending: PendingUpload[], token: string) {
+async function uploadImageBatch(pending: PendingUpload[], token: string, signal: AbortSignal) {
   const prepared = await Promise.all(pending.map(async (item) => {
-    const [{ width, height }, thumbnail] = await Promise.all([
-      getImageSize(item.file),
-      createThumbnail(item.file),
-    ]);
-    return { ...item, width, height, thumbnail };
+    const media = await prepareImageMedia(item.file);
+    return { ...item, ...media };
   }));
+  if (signal.aborted) {
+    return { ok: false, status: 0, error: "已取消上传。", images: [], errors: [] };
+  }
+  const fileWeights = pending.map((item) => Math.max(1, item.file.size));
+  const totalBytes = fileWeights.reduce((sum, weight) => sum + weight, 0);
 
   return new Promise<BatchUploadResult>((resolve) => {
     const body = new FormData();
@@ -764,19 +982,28 @@ async function uploadImageBatch(pending: PendingUpload[], token: string) {
     }))));
     prepared.forEach((item, index) => {
       body.set(`image-${index}`, item.file);
-      if (item.thumbnail) body.set(`thumbnail-${index}`, item.thumbnail, "thumbnail.jpg");
+      if (item.thumbnail) body.set(`thumbnail-${index}`, item.thumbnail, item.thumbnailName);
     });
 
     const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
     xhr.open("POST", "/api/images");
     xhr.setRequestHeader("x-admin-token", token);
+    xhr.timeout = 120_000;
     xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) {
-        const progress = Math.round((event.loaded / event.total) * 100);
-        for (const item of pending) item.progressItem.progress = progress;
-      }
+      if (!event.lengthComputable || event.total <= 0) return;
+      const ratio = Math.min(1, Math.max(0, event.loaded / event.total));
+      const uploaded = ratio * totalBytes;
+      let offset = 0;
+      pending.forEach((item, index) => {
+        const weight = fileWeights[index];
+        item.progressItem.progress = Math.round(Math.min(1, Math.max(0, (uploaded - offset) / weight)) * 100);
+        offset += weight;
+      });
     };
     xhr.onload = () => {
+      cleanup();
       let data: Partial<BatchUploadResult> = {};
       try {
         data = JSON.parse(xhr.responseText || "{}");
@@ -791,7 +1018,19 @@ async function uploadImageBatch(pending: PendingUpload[], token: string) {
         errors: Array.isArray(data.errors) ? data.errors : [],
       });
     };
-    xhr.onerror = () => resolve({ ok: false, status: 0, error: "网络错误。", images: [], errors: [] });
+    xhr.ontimeout = () => {
+      cleanup();
+      resolve({ ok: false, status: 0, error: "上传超时，请重试。", images: [], errors: [] });
+    };
+    xhr.onerror = () => {
+      cleanup();
+      resolve({ ok: false, status: 0, error: "网络错误。", images: [], errors: [] });
+    };
+    xhr.onabort = () => {
+      cleanup();
+      resolve({ ok: false, status: 0, error: "已取消上传。", images: [], errors: [] });
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
     xhr.send(body);
   });
 }

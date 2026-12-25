@@ -50,12 +50,14 @@ function agreeToModel(env) {
   return licenseReady;
 }
 
-function arrayBufferToBase64(arrayBuffer) {
+export function arrayBufferToBase64(arrayBuffer) {
   const bytes = new Uint8Array(arrayBuffer);
-  let binary = "";
-  // ponytail: inputs are 720px thumbnails; chunk this if full-size files ever reach tagging.
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  const chunkSize = 0x8000;
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(chunks.join(""));
 }
 
 function parseTags(text) {

@@ -1,7 +1,7 @@
 import { isAdmin } from "../_shared/auth.js";
 import { purgeImageCaches, thumbnailCacheVersion } from "../_shared/cache.js";
 import { logError, logInfo, logWarn, requestIdOf } from "../_shared/log.js";
-import { INDEX_KEY, readIndex, writeIndex, listMetaKeys } from "../_shared/meta-index.js";
+import { INDEX_KEY, listMetaKeys, readIndex, settleIndexBuild, withIndexLock, writeIndex } from "../_shared/meta-index.js";
 
 const KEY = "collections/_index.json";
 /** 成员 meta 的读写分批并发度：串行扫描上千张图必然撞到 Worker 的墙钟/CPU 上限。 */
@@ -142,17 +142,18 @@ export async function onRequestPatch({ request, env }) {
 
   // 2) 再幂等覆盖成员 meta。
   const failed = [];
+  const updatedVisibilityById = new Map();
   let updated = 0;
   for (let index = 0; index < members.length; index += MEMBER_BATCH_SIZE) {
     const batch = members.slice(index, index + MEMBER_BATCH_SIZE);
-    const results = await Promise.allSettled(batch.map(async ({ key, meta, item }) => {
+    const results = await Promise.allSettled(batch.map(async ({ key, meta }) => {
       const wasPublic = meta.visibility === "public";
       meta.visibility = visibility;
       delete meta.shareTokenHash;
-      // 先落盘再改内存索引：写失败时索引绝不能"谎报"这张图已经改好，
+      // 先落盘再记录已更新映射：写失败时索引绝不能"谎报"这张图已经改好，
       // 否则后续重试会被索引预筛跳过，永远修不回来。
       await putMeta(env, key, meta);
-      if (item) item.visibility = visibility;
+      updatedVisibilityById.set(meta.id, visibility);
       if (wasPublic && visibility !== "public") {
         await purgeImageCaches(request, meta.id, { thumbnailVersion: thumbnailCacheVersion(meta), env });
       }
@@ -166,6 +167,20 @@ export async function onRequestPatch({ request, env }) {
       failed.push({ key: member.key, error: String(result.reason?.message || result.reason) });
     });
   }
+
+  const applyVisibilityToIndex = async () => {
+    await withIndexLock(async () => {
+      await settleIndexBuild();
+      const latestItems = await readIndex(env);
+      if (!latestItems) return;
+      for (const entry of latestItems) {
+        if (updatedVisibilityById.has(entry.id)) {
+          entry.visibility = updatedVisibilityById.get(entry.id);
+        }
+      }
+      await writeIndex(env, latestItems);
+    });
+  };
 
   if (failed.length) {
     // 不能静默成功：public → private 的部分失败会让本该私密化的图仍对匿名可见。
@@ -184,10 +199,10 @@ export async function onRequestPatch({ request, env }) {
         error: entry.error,
       }, env);
     }
-    if (items) {
+    if (updatedVisibilityById.size) {
       // 已成功的成员仍然写回索引；失败项等下次重建时由合集可见性自愈修正。
       try {
-        await writeIndex(env, items);
+        await applyVisibilityToIndex();
       } catch (error) {
         logError("index_write_fail", { requestId: requestIdOf(request), kind: "collection_cascade", error }, env);
         await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
@@ -201,9 +216,9 @@ export async function onRequestPatch({ request, env }) {
     }, 500);
   }
 
-  if (items) {
+  if (updatedVisibilityById.size) {
     try {
-      await writeIndex(env, items);
+      await applyVisibilityToIndex();
     } catch (error) {
       logError("index_write_fail", { requestId: requestIdOf(request), kind: "collection_cascade", error }, env);
       await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
@@ -245,6 +260,7 @@ export async function onRequestDelete({ request, env }) {
   // ponytail: 建一次 Map 复用；原来对每个 key 都做一次 O(n) 的 find，5,000 图时是 2,500 万次比较。
   const itemsByKey = new Map((items || []).map((entry) => [`meta/${entry.id}.json`, entry]));
   const failures = [];
+  const updatedCollectionIdsById = new Map();
   for (let index = 0; index < metaKeys.length; index += MEMBER_BATCH_SIZE) {
     const batch = metaKeys.slice(index, index + MEMBER_BATCH_SIZE);
     const results = await Promise.allSettled(batch.map(async (key) => {
@@ -255,9 +271,9 @@ export async function onRequestDelete({ request, env }) {
       const meta = await object.json();
       if (!meta?.collectionIds?.includes(body.id)) return;
       meta.collectionIds = (meta.collectionIds || []).filter((id) => id !== body.id);
-      // 同上：先落盘再改内存索引，避免写失败后索引谎报"已清理"而让重试跳过这张图。
+      // 同上：先落盘再记录已更新映射，避免写失败后索引谎报"已清理"而让重试跳过这张图。
       await putMeta(env, key, meta);
-      if (item) item.collectionIds = meta.collectionIds;
+      updatedCollectionIdsById.set(meta.id, meta.collectionIds);
     }));
     results.forEach((result, offset) => {
       if (result.status === "rejected") {
@@ -276,9 +292,19 @@ export async function onRequestDelete({ request, env }) {
     }
   }
 
-  if (items) {
+  if (updatedCollectionIdsById.size) {
     try {
-      await writeIndex(env, items);
+      await withIndexLock(async () => {
+        await settleIndexBuild();
+        const latestItems = await readIndex(env);
+        if (!latestItems) return;
+        for (const entry of latestItems) {
+          if (updatedCollectionIdsById.has(entry.id)) {
+            entry.collectionIds = (entry.collectionIds || []).filter((id) => id !== body.id);
+          }
+        }
+        await writeIndex(env, latestItems);
+      });
     } catch (error) {
       logError("index_write_fail", { requestId: requestIdOf(request), kind: "collection_delete", error }, env);
       await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);

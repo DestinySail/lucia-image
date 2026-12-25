@@ -18,3 +18,5 @@ binding = "AI"
 # ADMIN_PASSWORD = "..."
 # Optional: bump to revoke all signed admin tokens without changing the password
 # ADMIN_TOKEN_VERSION = "1"
+# Optional: separate HMAC signing secret for admin tokens (recommended over reusing ADMIN_PASSWORD)
+# ADMIN_TOKEN_SECRET = "..."

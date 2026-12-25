@@ -121,3 +121,18 @@ test("authenticateAdmin separates rate limiting from a wrong password (B-8)", as
   // 限流优先于密码校验：窗口内即使密码正确也拿不到 token。
   assert.equal((await authenticateAdmin(loginRequest("secret"), env)).reason, "rate-limited");
 });
+
+test("ADMIN_TOKEN_SECRET isolates HMAC signing from ADMIN_PASSWORD (B-25)", async () => {
+  const passwordOnly = { ADMIN_PASSWORD: "secret" };
+  const withSecret = { ADMIN_PASSWORD: "secret", ADMIN_TOKEN_SECRET: "  separate-signing-key  " };
+  const blankSecret = { ADMIN_PASSWORD: "secret", ADMIN_TOKEN_SECRET: "   " };
+
+  const passwordToken = await createAdminToken(passwordOnly);
+  const secretToken = await createAdminToken(withSecret);
+  const blankSecretToken = await createAdminToken(blankSecret);
+
+  assert.equal(await isAdmin(requestWithToken(secretToken), withSecret), true);
+  assert.equal(await isAdmin(requestWithToken(secretToken), passwordOnly), false);
+  assert.equal(await isAdmin(requestWithToken(passwordToken), withSecret), false);
+  assert.equal(await isAdmin(requestWithToken(blankSecretToken), passwordOnly), true);
+});

@@ -2,13 +2,13 @@
 import { CopyIcon } from "@lucide/vue";
 import type { ImageItem } from "../types";
 import { getLinkFormats } from "../utils/links";
-import { useToast } from "../composables/useToast";
+import { useCopy } from "../composables/useCopy";
 
 const props = defineProps<{
   image: ImageItem;
 }>();
 
-const { toast } = useToast();
+const { copyText } = useCopy();
 
 const formats = [
   { label: "URL", key: "url" as const, msg: "已复制 URL 链接" },
@@ -18,7 +18,7 @@ const formats = [
 ];
 
 function copyFormat(text: string, message: string) {
-  navigator.clipboard?.writeText(text).then(() => toast(message));
+  void copyText(text, message);
 }
 </script>
 

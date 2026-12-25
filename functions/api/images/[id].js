@@ -3,7 +3,7 @@ import { canReadImage, createShareToken, hashShareToken, imageVisibility } from 
 import { purgeImageCaches, thumbnailCacheVersion } from "../../_shared/cache.js";
 import { projectImage } from "../../_shared/image-projection.js";
 import { logError, logInfo, logWarn, requestIdOf } from "../../_shared/log.js";
-import { INDEX_KEY, readIndex, writeIndex } from "../../_shared/meta-index.js";
+import { INDEX_KEY, readIndex, settleIndexBuild, withIndexLock, writeIndex } from "../../_shared/meta-index.js";
 
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -44,6 +44,7 @@ export async function onRequestGet({ request, params, env }) {
   const image = projectImage(meta);
   if (share) {
     image.thumbnailUrl = withShare(image.thumbnailUrl, share);
+    image.largeUrl = withShare(image.largeUrl, share);
     image.rawUrl = withShare(image.rawUrl, share);
     image.pageUrl = withShare(image.pageUrl, share);
   }
@@ -66,8 +67,10 @@ export async function onRequestDelete({ request, params, env }) {
   ]);
 
   // 从聚合索引中移除（必须 await，否则索引写不进 R2）
-  const items = await readIndex(env);
-  if (items) {
+  await withIndexLock(async () => {
+    await settleIndexBuild();
+    const items = await readIndex(env);
+    if (!items) return;
     const next = items.filter((item) => item.id !== params.id);
     try {
       await writeIndex(env, next);
@@ -77,7 +80,7 @@ export async function onRequestDelete({ request, params, env }) {
       await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
       throw error;
     }
-  }
+  });
 
   if (imageVisibility(meta) === "public") {
     await purgeImageCaches(request, params.id, { thumbnailVersion: cacheVersion, env });
@@ -96,6 +99,7 @@ export async function onRequestPatch({ request, params, env }) {
     return json({ error: "Invalid JSON body" }, 400);
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Invalid JSON body" }, 400);
+  /** @type {{ visibility?: string; hidden?: boolean; tags?: string[]; collectionIds?: string[] }} */
   const updates = {};
   if ("visibility" in body) {
     if (!["private", "public", "unlisted"].includes(body.visibility)) return json({ error: "Invalid visibility" }, 400);
@@ -134,13 +138,18 @@ export async function onRequestPatch({ request, params, env }) {
 
   const meta = await getMeta(env, params.id);
   if (!meta) return json({ error: "Not found" }, 404);
-  if ("share" in body && meta.collectionIds?.length) {
+  const effectiveCollections = updates.collectionIds ?? (Array.isArray(meta.collectionIds) ? meta.collectionIds : []);
+  if ("share" in body && effectiveCollections.length) {
     return json({ error: "Remove image from collections before sharing" }, 409);
   }
-  if (updates.visibility && !("collectionIds" in updates) && meta.collectionIds?.length) {
+  if (updates.visibility === "unlisted" && body.share !== "rotate" && !meta.shareTokenHash) {
+    return json({ error: "Use share rotate to enable unlisted visibility" }, 400);
+  }
+  if (updates.visibility && !("collectionIds" in updates) && effectiveCollections.length) {
     const collectionObject = await env.IMAGE_BUCKET.get("collections/_index.json");
+    /** @type {Array<{ id?: string; visibility?: string }>} */
     const collections = collectionObject ? await collectionObject.json() : [];
-    const visibilities = new Set(meta.collectionIds.map((id) => {
+    const visibilities = new Set(effectiveCollections.map((id) => {
       const collection = collections.find((item) => item.id === id);
       return collection?.visibility === "public" ? "public" : "private";
     }));
@@ -174,28 +183,37 @@ export async function onRequestPatch({ request, params, env }) {
   });
 
   // 更新聚合索引中对应 item（必须 await）
-  const items = await readIndex(env);
-  if (items) {
-    const idx = items.findIndex((item) => item.id === params.id);
-    if (idx === -1) {
-      // 索引缺这张图（漂移）：只跳过不会自愈，改成失效索引让下次 list 重建。
-      await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
+  await withIndexLock(async () => {
+    await settleIndexBuild();
+    const items = await readIndex(env);
+    if (!items) return;
+    const latestMeta = await getMeta(env, params.id);
+    let nextItems = items;
+    if (!latestMeta) {
+      nextItems = items.filter((item) => item.id !== params.id);
+      if (nextItems.length === items.length) return;
     } else {
-      items[idx] = projectImage(meta);
-      try {
-        await writeIndex(env, items);
-      } catch (error) {
-        logError("index_write_fail", {
-          requestId: requestIdOf(request),
-          kind: "patch",
-          imageId: params.id,
-          error,
-        }, env);
+      const idx = items.findIndex((item) => item.id === params.id);
+      if (idx === -1) {
+        // 索引缺这张图（漂移）：只跳过不会自愈，改成失效索引让下次 list 重建。
         await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
-        throw error;
+        return;
       }
+      items[idx] = projectImage(latestMeta);
     }
-  }
+    try {
+      await writeIndex(env, nextItems);
+    } catch (error) {
+      logError("index_write_fail", {
+        requestId: requestIdOf(request),
+        kind: "patch",
+        imageId: params.id,
+        error,
+      }, env);
+      await env.IMAGE_BUCKET.delete(INDEX_KEY).catch(() => null);
+      throw error;
+    }
+  });
 
   if (previousVisibility === "public" && imageVisibility(meta) !== "public") {
     await purgeImageCaches(request, meta.id, { thumbnailVersion: thumbnailCacheVersion(meta), env });

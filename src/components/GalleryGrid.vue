@@ -61,15 +61,35 @@ const collectionNamesByImageId = computed(() => {
 });
 
 function updateViewportWidth() {
-  viewportWidth.value = window.innerWidth;
+  const next = window.innerWidth;
+  if (Math.abs(next - viewportWidth.value) <= 10) return;
+  viewportWidth.value = next;
 }
 
 function usesPhotoSwipe(image: ImageItem) {
-  return !props.managing && !image.demo;
+  void image;
+  return !props.managing;
 }
 
 function canOpenDirectly(image: ImageItem) {
   return usesPhotoSwipe(image) && (image.visibility === "public" || image.rawUrl.includes("share="));
+}
+
+function lightboxSource(image: ImageItem) {
+  return canOpenDirectly(image) && image.largeUrl ? absoluteUrl(image.largeUrl) : undefined;
+}
+
+function lightboxDimensions(image: ImageItem) {
+  const width = image.width || 1200;
+  const height = image.height || 900;
+  const canScaleToLarge = canOpenDirectly(image)
+    && Boolean(image.largeUrl)
+    && Boolean(image.width && image.height)
+    && width > 1600
+    && image.contentType !== "image/gif"
+    && image.contentType !== "image/webp";
+  if (!canScaleToLarge) return { width, height };
+  return { width: 1600, height: Math.max(1, Math.round(height * (1600 / width))) };
 }
 
 function handleTileClick(event: MouseEvent, image: ImageItem) {
@@ -100,18 +120,24 @@ onUnmounted(() => window.removeEventListener("resize", updateViewportWidth));
       :max-columns="columnCount"
       :ssr-columns="columnCount"
       :scroll-container="scrollContainer"
+      :key-mapper="(image) => image.id"
       class="masonry"
       :class="{ compact }"
       @redraw="emit('layoutComplete')"
     >
-      <template #default="{ item: image }">
+      <template #default="{ item: image, index }">
         <div :key="image.id" class="tile-shell" :class="{ 'is-managed-selected': selectedIds?.includes(image.id) }">
           <a
             class="tile"
             :class="{ selected: image.id === selectedId, hidden: image.hidden }"
             :href="canOpenDirectly(image) ? absoluteUrl(image.rawUrl) : '#'"
-            :data-pswp-width="usesPhotoSwipe(image) ? (image.width || 1200) : undefined"
-            :data-pswp-height="usesPhotoSwipe(image) ? (image.height || 900) : undefined"
+            :data-pswp-src="lightboxSource(image)"
+            :data-pswp-width="usesPhotoSwipe(image) ? lightboxDimensions(image).width : undefined"
+            :data-pswp-height="usesPhotoSwipe(image) ? lightboxDimensions(image).height : undefined"
+            :data-original-width="image.width || undefined"
+            :data-original-height="image.height || undefined"
+            :data-image-size="image.size || undefined"
+            :data-image-tags="image.tags?.length ? image.tags.join(' · ') : undefined"
             :data-shareable="canOpenDirectly(image) ? 'true' : undefined"
             :data-page-url="absoluteUrl(image.pageUrl)"
             :data-raw-url="absoluteUrl(image.rawUrl)"
@@ -125,7 +151,12 @@ onUnmounted(() => window.removeEventListener("resize", updateViewportWidth));
             <div v-if="image.hidden" class="tile-hidden-mask" aria-hidden="true">
               <EyeOffIcon class="size-6" />
             </div>
-            <ImageMedia :image="image" class-name="tile-media" />
+            <ImageMedia
+              :image="image"
+              class-name="tile-media"
+              :eager="index < columnCount * 2"
+              :fetch-priority="index === 0 ? 'high' : undefined"
+            />
           </a>
 
           <button
@@ -157,7 +188,7 @@ onUnmounted(() => window.removeEventListener("resize", updateViewportWidth));
             <div class="tile-overlay-row">
               <span class="tile-name">{{ image.name }}</span>
               <button
-                v-if="canDelete && !image.demo"
+                v-if="canDelete"
                 class="tile-hide"
                 type="button"
                 :aria-label="image.hidden ? `取消隐藏 ${image.name}` : `隐藏 ${image.name}`"
@@ -178,7 +209,7 @@ onUnmounted(() => window.removeEventListener("resize", updateViewportWidth));
                 <LockIcon v-else class="size-3.5" />
               </span>
               <button
-                v-if="canDelete && !image.demo"
+                v-if="canDelete"
                 class="tile-delete"
                 type="button"
                 :aria-label="`删除 ${image.name}`"
