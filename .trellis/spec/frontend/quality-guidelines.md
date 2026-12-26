@@ -11,7 +11,7 @@
 | Command | Actual contents | Covers |
 | --- | --- | --- |
 | `pnpm check` | `pnpm test` → `vue-tsc --noEmit` → `tsc -p tsconfig.functions.json` → `node scripts/self-check.js` | Behaviour tests + frontend types + backend `checkJs` types + static assertions |
-| `pnpm build` | `vue-tsc --noEmit` + `vite build` | Types + a real bundle (chunk boundaries and Rolldown config errors only surface here) |
+| `pnpm build` | `vue-tsc --noEmit && cf build` | Types + real Workers and Static Assets bundle (chunk boundaries and Rolldown config errors only surface here) |
 
 CI (`.github/workflows/ci.yml`) runs both on `push main`, every pull request, and manual dispatch: `pnpm install --frozen-lockfile` → `pnpm check` → `pnpm build`, on Node 24 (`node --test` runs `.ts` suites directly, which needs built-in type stripping; keep it in sync with `engines.node >= 22.18`).
 
@@ -21,14 +21,14 @@ CI (`.github/workflows/ci.yml`) runs both on `push main`, every pull request, an
 
 ## Forbidden Patterns
 
-1. **Committing `dist/`, `wrangler.toml`, `.env*` (except `.env.example`), or `scripts/asset-originals/`.** All of them are in `.gitignore`. The originals directory matters most: the 4K files are the *input* for regenerating variants, not shipping material.
+1. **Committing `dist/`, `.env*` (except `.env.example`), `.dev.vars`, or `scripts/asset-originals/`.** All of them are in `.gitignore`. The originals directory matters most: the 4K files are the *input* for regenerating variants, not shipping material.
 2. **Using `output.manualChunks` for code splitting.** Under Vite 8 / Rolldown the object form is unsupported, and the function form sucks `@vue/runtime-core` into `reka-ui` (measured: that chunk grows 32KB → 142KB and the entry is forced to preload it). Use `build.rollupOptions.output.codeSplitting.groups` with `priority`.
 3. **`@import`-ing webfonts from CSS.** It creates a CSS → CSS → font blocking chain. Fonts belong in `index.html`: two `preconnect` links plus two `<link rel="stylesheet">` tags.
 4. **Storing the token or password in `localStorage`.** See `image-access-contract.md`: only `sessionStorage["lucia_admin_token"]`.
 5. **Background writers that "read an old snapshot → overwrite the whole meta object".** `backfill` writes `tags` only, re-reading the latest meta and comparing `visibility` / `collectionIds` / `hidden` first; on mismatch it skips the image and logs.
 6. **Putting request URLs, request headers, passwords, admin tokens, share tokens, or full model output into logs.** Model output is recorded as `length` plus the first 200 characters only.
 7. **Diagnostic endpoints that recompute or rebuild what they are diagnosing.** `GET /api/health` and `GET /api/images?verify=1` are read-only; the drift definition may only come from `inspectIndexDrift` in `_shared/meta-index.js` (one definition, two consumers).
-8. **Bare `console.*` for event logs.** `functions/` currently has zero (tests intercepting `console.warn` excepted); events must be filterable by `event` in `wrangler tail --format json`.
+8. **Bare `console.*` for event logs.** `functions/` currently has zero (tests intercepting `console.warn` excepted); events must be filterable by `event` in `cf observability tail`.
 9. **Marking hash-less root static files `immutable`.** `/*.avif`, `/*.webp`, `/bg.jpg`, `/bg-mobile.jpg`, `/starfield-bg.jpg` get `max-age=604800` only — otherwise a returning visitor keeps the old copy after an image swap.
 
 ---
@@ -40,7 +40,7 @@ CI (`.github/workflows/ci.yml`) runs both on `push main`, every pull request, an
 3. **Tests live next to the code they cover.** Backend: `functions/_shared/*.test.js` and `functions/api/**/*.test.js` (17 files). Frontend pure logic: `src/utils/*.test.ts` (7 files). `pnpm test` runs both sets.
 4. **All logging goes through `functions/_shared/log.js`**: `log(level, event, fields, env)` / `logInfo` / `logWarn` / `logError`. One JSON line, fixed `level`/`event`/`ts`, a `requestId` (from `cf-ray`) on request-path events, never throws, field names redacted.
 5. **Static assets are cached by "has a content hash or not".** `/assets/*` (Vite output, hashed) → `immutable`; root images (not hashed) → `max-age=604800`, with rename-or-purge when the bytes change.
-6. **Run `pnpm check` after every change.** Add `pnpm build` whenever `vite.config.ts`, dependencies, `index.html`, or `public/_headers` change.
+6. **Run `pnpm check` after every change.** Add `pnpm build` whenever `cloudflare.config.ts`, `vite.config.ts`, dependencies, `index.html`, or `public/_headers` change.
 
 ---
 
@@ -70,7 +70,7 @@ The full event table (34 events, each with trigger and key fields) lives in `REA
 
 - [ ] `pnpm check` and `pnpm build` are both green (CI runs them too).
 - [ ] New or changed behaviour has a test that goes red when it breaks.
-- [ ] No `dist/`, `wrangler.toml`, `.env*`, or `scripts/asset-originals/` in the diff.
+- [ ] No `dist/`, `.env*` (except `.env.example`), `.dev.vars`, or `scripts/asset-originals/` in the diff.
 - [ ] New events go through `log.js`; fields carry no URLs, headers, tokens, or full model output.
 - [ ] Index writes are incremental patches or compensated (index deleted on failure); no read-old → write-whole.
 - [ ] Cache changes distinguish hashed from hash-less assets.

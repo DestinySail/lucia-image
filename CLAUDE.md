@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概述
 
-Lucia Image — 个人免费图床。Vue 3 SPA 前端 + Cloudflare Pages Functions 后端，图片存储在 Cloudflare R2，使用 Workers AI 自动生成中文标签。
+Lucia Image — 个人免费图床。Vue 3 SPA 前端 + Cloudflare Workers（Static Assets）后端，图片存储在 Cloudflare R2，使用 Workers AI 自动生成中文标签。
 
 线上: `https://bonvoyage.dpdns.org`
 
@@ -12,16 +12,15 @@ Lucia Image — 个人免费图床。Vue 3 SPA 前端 + Cloudflare Pages Functio
 
 ```powershell
 pnpm install          # 安装依赖
-pnpm dev              # Vite 本地热更新；默认不代理 /api，可设 VITE_DEV_API_PROXY
-pnpm dev:pages        # build + wrangler pages dev（本地跑 Functions；remote 需在本地 wrangler.toml 显式开启）
-pnpm build            # 类型检查 + Vite 构建到 dist/
+pnpm dev              # cf dev（@cloudflare/vite-plugin，本地同时运行 Vue HMR 与 Worker；可选 VITE_DEV_API_PROXY）
+pnpm build            # vue-tsc --noEmit && cf build
 pnpm test             # node --test 跑 src/**/*.test.ts 与 functions/**/*.test.js
-pnpm deploy           # build + node scripts/deploy.mjs（wrangler pages deploy，分支固定 main）
+pnpm deploy           # vue-tsc --noEmit && cf deploy（依据 cloudflare.config.ts 部署到 Cloudflare Workers）
 pnpm smoke:live       # 只读线上冒烟（默认 https://bonvoyage.dpdns.org，可用 SMOKE_BASE_URL 覆盖）
 pnpm check            # test + vue-tsc + tsc -p tsconfig.functions.json + scripts/self-check.js 自检
 ```
 
-> **部署说明**: Cloudflare Pages 生产分支是 `main`，本地工作分支也是 `main`（`git branch` 实测）。`pnpm deploy` 先构建，再由 `scripts/deploy.mjs` 调 wrangler 发布，分支固定 `main`；Pages 项目名按 `CF_PAGES_PROJECT` 环境变量 → 本地 `wrangler.toml` 的 `name` → 默认 `lucia-image` 的顺序解析。部署后访问 `https://bonvoyage.dpdns.org`，等待 1-2 分钟边缘生效，再跑一次 `pnpm smoke:live`。
+> **部署说明**: 配置文件为 `cloudflare.config.ts`，读取本地 `.env` 中的 `CF_WORKER_NAME`、`CF_R2_BUCKET` 与可选 `CF_CUSTOM_DOMAIN`，本地开发密钥放在 `.dev.vars`（如 `ADMIN_PASSWORD`、`ADMIN_TOKEN_VERSION`）。`pnpm deploy` 执行 `vue-tsc --noEmit && cf deploy` 完成构建与发布。部署后访问 `https://bonvoyage.dpdns.org`，等待 1-2 分钟边缘生效，再跑一次 `pnpm smoke:live`。
 
 > **线上冒烟**: `pnpm smoke:live` 只发 GET，覆盖首页 200 与 `og:url` 回归（D-1）、`/api/images` 列表契约、`limit` 非数字兜底、无效 `cursor` 被拒 400、匿名 `GET /api/auth` 与 `GET /api/collections` 的 401、`/api/images|raw|thumb/<bogus>` 404；只有加 `--include-auth`（`node scripts/smoke-live.mjs --include-auth`）才额外发一次错误密码 `POST /api/auth` 验证限流状态码（会在 `auth-rate/` 写一条记录）。任一检查失败退出码为 1。
 
@@ -30,10 +29,10 @@ pnpm check            # test + vue-tsc + tsc -p tsconfig.functions.json + script
 - **前端**: Vue 3 + Vue Router + Pinia + Vite 8 + TypeScript
 - **样式**: Tailwind CSS v4 + shadcn-vue (reka-ui) + Lucide 图标；字体仍是 Google Fonts，由 `index.html` 的 `preconnect` ×2 + `<link rel="stylesheet">` ×2 加载（`main.css` 不再 `@import` 字体，避免 CSS→CSS→字体串行阻塞）
 - **图片展示**: PhotoSwipe 5（灯箱）+ @yeger/vue-masonry-wall（瀑布流布局）
-- **后端**: Cloudflare Pages Functions（文件路由，Node.js 风格）
-- **存储**: Cloudflare R2（binding: `IMAGE_BUCKET`，bucket 名在本地 `wrangler.toml` 配置）
+- **后端**: Cloudflare Workers + Static Assets（Worker 入口 `functions/worker.js`，配置在 `cloudflare.config.ts`；`/api/*` 与 `/i/*` 通过 `assets.runWorkerFirst` 进入 Worker，SPA 回退由 `assets.notFoundHandling = "single-page-application"` 处理）
+- **存储**: Cloudflare R2（binding: `IMAGE_BUCKET`，bucket 名通过 `.env` 中的 `CF_R2_BUCKET` 传入 `cloudflare.config.ts`）
 - **AI**: Cloudflare Workers AI（`@cf/meta/llama-3.2-11b-vision-instruct`）生成中文标签
-- **包管理**: pnpm（单包仓库；根 `pnpm-workspace.yaml` 只声明 `packages: [.]` 与 `allowBuilds`，不是多包 monorepo）
+- **包管理**: pnpm（单包仓库，根 `pnpm-workspace.yaml` 声明 `packages: [.]` 与 `allowBuilds`）
 
 ## 架构
 
@@ -45,7 +44,7 @@ pnpm check            # test + vue-tsc + tsc -p tsconfig.functions.json + script
 | `/i/:id` | `GalleryView` | 分享页，通过 `selectedId` 打开指定图片灯箱 |
 | `/admin` | `AdminView` | 管理后台（上传/删除），需登录 |
 
-### 后端 API（`functions/` 目录）
+### 后端 API（Worker 入口 `functions/worker.js`，处理器位于 `functions/` 目录）
 
 | 路径 | 文件 | 说明 |
 |------|------|------|
@@ -65,9 +64,10 @@ pnpm check            # test + vue-tsc + tsc -p tsconfig.functions.json + script
 | `GET /api/large/[id]` | `api/large/[id].js` | 灯箱大图档（1600px）；公开 JPEG/PNG/AVIF 且宽度 > 1600 或未知时经 `cf.image` 生成确定性 WebP（不传 `cacheEverything`/`cacheTtl`），其余与非公开图直读 R2 原图 |
 | `GET /api/thumb/[id]` | `api/thumb/[id].js` | 缩略图；无缩略图时用 Cloudflare Image Resizing 回源原图（确定性 WebP） |
 | `POST /api/tags/backfill` | `api/tags/backfill.js` | 为旧图片补标签（需认证，批量处理；只写 `tags` 字段） |
-| `GET /api/health` | `api/health.js` | admin-only 只读健康检查；**非 admin 返回 404**（不是 401）；返回 `ok` / `indexCount` / `metaCount` / `drift{missing,extra}` / `stamp` / `tagsMissing` / `checkedAt` 共 7 个字段；**绝不触发重建**；`tagsMissing` 在索引缺失时为 `null` |
-| `GET /i/[id]` | `i/[id].js` | SPA fallback，返回 `index.html`；仅对 `public` 图注入转义后的 OpenGraph / Twitter Card 预览标签，`private`/`unlisted` 原样返回默认壳 |
-| `GET /admin` | `admin.js` | SPA fallback，返回 `index.html` |
+| `GET /api/health` | `api/health.js` | admin-only 只读健康检查；**非 admin 返回 404**；返回 `ok` / `indexCount` / `metaCount` / `drift{missing,extra}` / `stamp` / `tagsMissing` / `checkedAt` 共 7 个字段；**绝不触发重建**；`tagsMissing` 在索引缺失时为 `null` |
+| `GET /i/[id]` | `i/[id].js` | 通过 `assets.runWorkerFirst` 进入 Worker，返回 `index.html`；仅对 `public` 图注入转义后的 OpenGraph / Twitter Card 预览标签，`private`/`unlisted` 原样返回默认壳 |
+
+其余前端路由（包括 `/admin`）由 `cloudflare.config.ts` 中的 `assets.notFoundHandling = "single-page-application"` 直接回退到静态 `index.html`。
 
 ### R2 存储结构
 
@@ -109,9 +109,9 @@ auth-rate/{ipHash}/...  # 登录限流记录，按分钟分键（需配生命周
 
 ### Cloudflare 绑定
 
-- `IMAGE_BUCKET` — R2 bucket binding（bucket 名见本地 `wrangler.toml` / `wrangler.toml.example`）
-- `AI` — Workers AI binding
-- `ADMIN_PASSWORD` — 环境变量/secret，线上在 Cloudflare Pages 中配置
+- `IMAGE_BUCKET` — R2 bucket binding（在 `cloudflare.config.ts` 中配置，bucket 名取自 `.env` 中的 `CF_R2_BUCKET`）
+- `AI` — Workers AI binding（在 `cloudflare.config.ts` 中配置）
+- `ADMIN_PASSWORD` — 环境变量/secret，线上在 Cloudflare Worker 密钥中配置，本地放在 `.dev.vars`
 - `ADMIN_TOKEN_SECRET`（可选，推荐）— 独立于登录密码的管理 token HMAC 签名密钥；未设置时回退使用 `ADMIN_PASSWORD`
 - `ADMIN_TOKEN_VERSION`（可选）— 混入管理 token HMAC；变更后全部旧 token 立即失效（紧急吊销，不必改密码）
 
@@ -121,8 +121,8 @@ auth-rate/{ipHash}/...  # 登录限流记录，按分钟分键（需配生命周
 
 静态资源与响应头：
 
-- `public/_headers`（Pages 规则文件）：`/*` 四条安全头（`nosniff`、`Referrer-Policy`、`X-Frame-Options`、`Permissions-Policy`）；`/assets/*` → `Cache-Control: public, max-age=31536000, immutable`（Vite 产物带 hash）；`/*.avif`、`/*.webp`、`/bg.jpg`、`/bg-mobile.jpg`、`/starfield-bg.jpg` → `public, max-age=604800`（根目录文件名**不带** hash，所以**不能** immutable；换图要改名或部署后 purge）。HTML 目前**没有** CSP 与 HSTS——不要写成已有。
-- `public/` 的背景图同时提供 AVIF / WebP / 降采样 JPEG 回退，单次访问只取一档。4K 原图在 `scripts/asset-originals/`（已 gitignore，**不随仓库发布**）；`scripts/generate-image-variants.py`（Python + Pillow）用 4K 原图重新生成全部变体，新克隆的仓库没有原图、只有生成好的变体。
+- `public/_headers`（Workers Static Assets 响应头规则文件）：`/*` 四条安全头（`nosniff`、`Referrer-Policy`、`X-Frame-Options`、`Permissions-Policy`）；`/assets/*` → `Cache-Control: public, max-age=31536000, immutable`（Vite 产物带 hash）；`/*.avif`、`/*.webp`、`/bg.jpg`、`/bg-mobile.jpg`、`/starfield-bg.jpg` → `public, max-age=604800`（根目录文件名**不带** hash，不能设为 immutable；换图要改名或部署后 purge）。HTML 目前无 CSP 与 HSTS。
+- `public/` 的背景图同时提供 AVIF / WebP / 降采样 JPEG 回退，单次访问只取一档。4K 原图在 `scripts/asset-originals/`（已 gitignore，不随仓库发布）；`scripts/generate-image-variants.py`（Python + Pillow）用 4K 原图重新生成全部变体，新克隆的仓库没有原图、只有生成好的变体。
 
 ### 可观测（日志与健康检查）
 
@@ -131,7 +131,7 @@ auth-rate/{ipHash}/...  # 登录限流记录，按分钟分键（需配生命周
 - 脱敏：密码、admin token、share token 从不作为字段传入；字段名命中 `password` / `token` / `authorization` / `cookie` / `share` / `secret` / `signature` / `apikey`（大小写不敏感）时值替换成 `[redacted]`；模型输出只记 `length` + 前 200 字符。日志**不含**请求 URL 与请求头。
 - 可选 Analytics Engine：有 `ANALYTICS` binding 才写数据点，没有就静默跳过，**不需要部署侧配置**。
 - 事件共 34 个，逐条触发条件与关键字段见 README 的[事件清单](./README.md#可观测)；按域分组：`auth_*`、`upload_*`、`tag_*`、`index_*`、`share_*`、`purge`、`collection_*`、`backfill_*`、`health_*`。
-- 排查入口：`pnpm dlx wrangler pages deployment tail --project-name <project> --format json`，再按 `'"event":"tag_fail"'` 之类的片段过滤。
+- 排查入口：`pnpm exec cf observability tail --worker <worker-name>`（按行输出 JSON），再配合 `Select-String` 或 `grep` 按 `'"event":"tag_fail"'` 等片段过滤。
 - `GET /api/health`（admin-only，非 admin 一律 404）返回 `ok` / `indexCount` / `metaCount` / `drift{missing,extra}` / `stamp` / `tagsMissing` / `checkedAt`；**只读、绝不触发重建**。漂移定义只有一份：`_shared/meta-index.js` 的 `inspectIndexDrift`，`GET /api/images?verify=1`（admin-only）共用。
 
 ## self-check 脚本

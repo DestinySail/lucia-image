@@ -16,10 +16,7 @@ const login = read("../src/components/AdminLogin.vue");
 const css = read("../src/assets/main.css");
 const photoSwipe = read("../src/composables/usePhotoSwipe.ts");
 const vite = read("../vite.config.ts");
-const wranglerPath = existsSync(new URL("../wrangler.toml", import.meta.url))
-  ? "../wrangler.toml"
-  : "../wrangler.toml.example";
-const wrangler = read(wranglerPath);
+const cloudflareConfig = read("../cloudflare.config.ts");
 const imagesApi = read("../functions/api/images/index.js");
 const imageApi = read("../functions/api/images/[id].js");
 const rawApi = read("../functions/api/raw/[id].js");
@@ -144,7 +141,12 @@ assert(media.includes('v-if="!resolvedSrc"') && media.includes("IntersectionObse
 assert(media.includes("loadAuthenticatedThumbnail") && store.includes("releaseAuthenticatedThumbnails"), "authenticated thumbnails should survive masonry redraw and release at list boundaries");
 assert(vite.includes("@tailwindcss/vite"), "shadcn-vue styles should be wired through Tailwind");
 assert(vite.includes("alias"), "shadcn-vue imports should have an alias");
-assert(!wrangler.includes("ratelimits"), "Pages config should only contain supported bindings");
+assert(cloudflareConfig.includes('entrypoint: "./functions/worker.js"'), "Workers config should point to functions/worker.js");
+assert(
+  cloudflareConfig.includes('notFoundHandling: "single-page-application"') && cloudflareConfig.includes("runWorkerFirst"),
+  "Workers assets config should enable SPA fallback and runWorkerFirst",
+);
+assert(!cloudflareConfig.includes("rateLimit("), "Workers config should not declare rateLimit bindings");
 assert(authApi.includes("auth-rate/"), "admin login attempts should be shared through R2");
 assert(css.includes("@import \"shadcn-vue/tailwind.css\""), "shadcn-vue Tailwind styles should be imported");
 assert(css.includes("--app-bg: #151419"), "mobile UI should switch to a dark two-column feed style");
@@ -215,7 +217,12 @@ assert(accessApi.includes('return VISIBILITIES.has(meta?.visibility) ? meta.visi
 assert(imageProjection.includes("thumbnailUrl") && imageApi.includes("projectImage"), "single image API should return the shared thumbnail URL");
 assert(rawApi.includes("caches.default"), "raw images should be cached at Cloudflare edge");
 assert(thumbApi.includes("caches.default"), "thumbnails should be cached at Cloudflare edge");
-assert(existsSync(new URL("../public/_redirects", import.meta.url)), "SPA fallback should exist");
+const workerEntryUrl = new URL("../functions/worker.js", import.meta.url);
+assert(existsSync(workerEntryUrl), "Worker entrypoint functions/worker.js should exist");
+assert(
+  read("../functions/worker.js").includes("env.ASSETS.fetch(request)"),
+  "Worker entrypoint should delegate static assets to env.ASSETS.fetch(request)",
+);
 
 const { authenticateAdmin, createAdminToken, isAdmin } = await import("../functions/_shared/auth.js");
 const adminRequest = new Request("https://example.com/api/auth", {

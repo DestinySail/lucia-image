@@ -4,7 +4,7 @@
 
 ### 1. Scope / Trigger
 
-Use this contract when changing authentication, image visibility, public listing, private media rendering, or edge caching. Authorization is enforced by Pages Functions; UI hiding is never sufficient.
+Use this contract when changing authentication, image visibility, public listing, private media rendering, or edge caching. Authorization is enforced by Cloudflare Workers handlers; UI hiding is never sufficient.
 
 ### 2. Signatures
 

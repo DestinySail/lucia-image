@@ -1,6 +1,6 @@
 # Type Safety
 
-> Dual static type gates covering both the Vue/TypeScript frontend and the plain-JavaScript Pages Functions backend.
+> Dual static type gates covering both the Vue/TypeScript frontend and the plain-JavaScript Cloudflare Workers backend.
 
 ---
 
@@ -37,7 +37,7 @@ Static types vanish at runtime. Enforce bounds inside handlers and parsers:
 
 ## Ambient Workers Types
 
-`functions/env.d.ts` extends `CacheStorage` (`default: Cache`) and `RequestInit` (`cf.image`, `cacheEverything`, `cacheTtl`) so `checkJs` verifies Cloudflare Pages Functions without pulling in heavy runtime packages.
+`functions/env.d.ts` extends `CacheStorage` (`default: Cache`) and `RequestInit` (`cf.image`, `cacheEverything`, `cacheTtl`) so `checkJs` verifies Cloudflare Workers handlers without pulling in heavy runtime packages.
 
 ---
 

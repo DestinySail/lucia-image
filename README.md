@@ -20,9 +20,9 @@
   <a href="#架构与数据流">架构</a>
 </p>
 
-Lucia Image 是一个面向个人收藏的轻量图片库。原图、缩略图和元数据都保存在你自己的 Cloudflare R2；浏览器生成轻量缩略图，Workers AI 在后台补充中文标签，Pages Functions 负责认证、校验和分享。
+Lucia Image 是一个面向个人收藏的轻量图片库。原图、缩略图和元数据都保存在你自己的 Cloudflare R2；浏览器生成轻量缩略图，Workers AI 在后台补充中文标签，Cloudflare Workers 负责认证、校验和分享。
 
-> 演示站仅供体验。Fork 后请使用自己的 Cloudflare 账号、R2 bucket、Pages 项目和 `ADMIN_PASSWORD`，不要把 `remote = true` 指向他人的生产资源。
+> 演示站仅供体验。Fork 后请使用自己的 Cloudflare 账号、R2 bucket、Worker 名称和 `ADMIN_PASSWORD`，不要在本地配置中指向他人的生产资源。
 
 <p align="center">
   <a href="https://bonvoyage.dpdns.org">
@@ -47,16 +47,16 @@ Lucia Image 是一个面向个人收藏的轻量图片库。原图、缩略图�
 - 管理密码换取短期令牌；令牌保存在标签页级 `sessionStorage`，关闭标签页后失效。
 - 聚合索引分页读取，原图和缩略图接口使用 Cloudflare 边缘缓存。
 - 首屏按需加载：路由懒加载、第三方库分包、`gsap` 只在真的要跑动画时动态载入；落地页与画廊背景图按浏览器能力取 AVIF / WebP（回退降采样 JPEG）。
-- 结构化日志与 admin-only 健康检查，可在 `wrangler tail` 里按事件名定位问题（见[可观测](#可观测)）。
+- 结构化日志与 admin-only 健康检查，可在 `cf observability tail` 里按事件名定位问题（见[可观测](#可观测)）。
 - 上传批次、合集、图片可见性与分享令牌的关键约束由测试覆盖：`pnpm test`（`node:test`，跑 `functions/**/*.test.js` 与 `src/**/*.test.ts`）负责行为，`scripts/self-check.js` 负责静态断言。注意 self-check 是字符串级检查，只能防止文档与结构被无意删改，**不能替代行为测试**。
 
 ## 架构与数据流
 
 <p align="center">
-  <img src="./assets/readme/workflow.svg" width="100%" alt="Lucia Image 从浏览器缩略图、Pages Functions、Workers AI 到 R2 与分享的五步流程">
+  <img src="./assets/readme/workflow.svg" width="100%" alt="Lucia Image 从浏览器缩略图、Cloudflare Workers、Workers AI 到 R2 与分享的五步流程">
 </p>
 
-浏览器负责尺寸读取、缩略图生成和上传进度；Pages Functions 负责认证、文件校验、AI 调用和 R2 元数据维护。源代码与配置是行为事实来源，详细访问和数据契约见 [`.trellis/spec/frontend`](./.trellis/spec/frontend/index.md)。
+浏览器负责尺寸读取、缩略图生成和上传进度；Cloudflare Workers（入口 `functions/worker.js`）负责认证、文件校验、AI 调用和 R2 元数据维护，静态前端由 Workers Static Assets 分发。源代码与配置是行为事实来源，详细访问和数据契约见 [`.trellis/spec/frontend`](./.trellis/spec/frontend/index.md)。
 
 ## 快速开始
 
@@ -64,76 +64,68 @@ Lucia Image 是一个面向个人收藏的轻量图片库。原图、缩略图�
 
 ```powershell
 pnpm install
-copy wrangler.toml.example wrangler.toml
-pnpm dev
+copy .env.example .env
 ```
 
-打开 `http://127.0.0.1:5173`。默认不会把 `/api` 代理到任何远程站点。
+在项目根目录编辑不会提交到 Git 的 `.env`，填写你自己的 Worker 名称与 R2 bucket：
 
-### 本地 Pages Functions
+```dotenv
+CF_WORKER_NAME=lucia-image
+CF_R2_BUCKET=your-r2-bucket
+# CF_CUSTOM_DOMAIN=your-domain.example.com
+```
 
-在项目根目录创建不会提交到 Git 的 `.dev.vars`：
+在项目根目录创建不会提交到 Git 的 `.dev.vars`，填写本地管理密码：
 
 ```dotenv
 ADMIN_PASSWORD=你的本地管理密码
 ```
 
-从 `wrangler.toml.example` 复制出的 `wrangler.toml` 同样不会提交。填写自己的 `bucket_name`；只有在明确连接自己的远程 R2 / Workers AI 时才启用 `remote = true`。
+启动本地开发环境：
 
 ```powershell
-pnpm dev:pages
+pnpm dev
 ```
 
-打开 `http://127.0.0.1:8788`。
+`pnpm dev` 调用 `cf dev`（集成 `@cloudflare/vite-plugin`），在 `http://127.0.0.1:5173` 同时提供 Vue 热更新、Static Assets 与本地 Worker。`/api/*` 与 `/i/*` 通过 `cloudflare.config.ts` 中的 `assets.runWorkerFirst` 进入 `functions/worker.js`，SPA 回退由 `assets.notFoundHandling = "single-page-application"` 处理。
 
-### Vite 对接 API
+### Vite 代理到远程 API（可选）
 
-需要热更新并连接本地 Pages 或自己的部署实例时，复制 `.env.example` 为 `.env.local`：
+若需要在本地前端调试已有部署实例，可在 `.env.local` 中设置 `VITE_DEV_API_PROXY`：
 
 ```dotenv
-VITE_DEV_API_PROXY=http://127.0.0.1:8788
-# VITE_DEV_API_PROXY=https://your-project.pages.dev
+# VITE_DEV_API_PROXY=https://your-worker.workers.dev
 ```
 
 ## 部署到 Cloudflare
 
-| Cloudflare 能力 | 绑定 | 用途 |
+| Cloudflare 能力 | 绑定 / 配置 | 用途 |
 | --- | --- | --- |
-| Pages | 你的 Pages 项目 | Vue SPA 与 Pages Functions |
+| Workers + Static Assets | `cloudflare.config.ts` | Vue SPA 静态资源与 `functions/worker.js` 后端 |
 | R2 | `IMAGE_BUCKET` | 原图、缩略图、元数据与聚合索引 |
 | Workers AI | `AI` | 视觉模型生成中文标签 |
 
 首次部署前：
 
 ```powershell
-pnpm dlx wrangler login
-pnpm dlx wrangler r2 bucket create your-r2-bucket
-pnpm dlx wrangler pages project create your-pages-project --production-branch main
+pnpm exec cf auth login
+pnpm exec cf r2 buckets create --name your-r2-bucket
 ```
 
-然后在 Cloudflare Pages 项目设置中添加：
+`cloudflare.config.ts` 会读取本地 `.env` 中的 `CF_WORKER_NAME`、`CF_R2_BUCKET` 与可选的 `CF_CUSTOM_DOMAIN`，自动声明 Worker 名称、R2 绑定（`IMAGE_BUCKET`）、Workers AI 绑定（`AI`）、Static Assets 路由和自定义域名。
 
-1. R2 binding：`IMAGE_BUCKET` → 你的 bucket。
-2. Workers AI binding：`AI`。
-3. 加密环境变量：`ADMIN_PASSWORD`。
-4. 可选变量：`ADMIN_TOKEN_SECRET`（推荐，独立于登录密码签发管理令牌，防止令牌泄漏后离线爆破密码）与 `ADMIN_TOKEN_VERSION`（修改它可立即使已签发的管理令牌失效）。
+在 Cloudflare Worker 密钥中配置以下变量（可通过 Cloudflare Dashboard 或 `pnpm exec cf workers secrets update` 设置）：
 
-确认本地 `wrangler.toml` 的 bucket 与 Pages 绑定一致后：
+1. 必填密钥：`ADMIN_PASSWORD`。
+2. 可选密钥：`ADMIN_TOKEN_SECRET`（独立于登录密码签发管理令牌，防止令牌泄漏后离线爆破密码）与 `ADMIN_TOKEN_VERSION`（修改它可立即使已签发的管理令牌失效）。
+
+确认本地 `.env` 配置无误后执行部署：
 
 ```powershell
 pnpm deploy
 ```
 
-`pnpm deploy` 先构建，再由 `scripts/deploy.mjs` 发布到 Pages 的 `main` 生产分支，Pages 项目名不再硬编码，按以下顺序解析：
-
-1. `CF_PAGES_PROJECT` 环境变量（推荐；Fork 后不必改任何脚本）；
-2. 本地 `wrangler.toml` 的 `name`；
-3. 默认值 `lucia-image`。
-
-```powershell
-$env:CF_PAGES_PROJECT = "your-pages-project"
-pnpm deploy
-```
+`pnpm deploy` 执行 `vue-tsc --noEmit && cf deploy`，完成类型检查、前端与 Worker 构建以及发布。
 
 若 R2 返回 `Please enable R2 through the Cloudflare Dashboard [code: 10042]`，请先在 Cloudflare Dashboard 的 `Storage & databases` → `R2` 中开通服务。
 
@@ -143,10 +135,10 @@ pnpm deploy
 pnpm smoke:live
 ```
 
-只读冒烟测试，不写业务数据，默认目标是线上 `https://bonvoyage.dpdns.org`；用 `SMOKE_BASE_URL` 指向别的实例，例如本地 `pnpm dev:pages`：
+只读冒烟测试，不写业务数据，默认目标是线上 `https://bonvoyage.dpdns.org`；用 `SMOKE_BASE_URL` 指向别的实例，例如本地 `pnpm dev`：
 
 ```powershell
-$env:SMOKE_BASE_URL = "http://127.0.0.1:8788"
+$env:SMOKE_BASE_URL = "http://127.0.0.1:5173"
 pnpm smoke:live
 ```
 
@@ -164,7 +156,7 @@ pnpm smoke:live
 
 ### 响应头与静态资源缓存
 
-`public/_headers` 是 Cloudflare Pages 的规则文件（路径行 + 两个空格缩进的 `Header: value`），Pages 会合并所有命中的规则：
+`public/_headers` 是 Cloudflare Workers Static Assets 支持的响应头规则文件（路径行 + 两个空格缩进的 `Header: value`），会合并所有命中的规则：
 
 - `/*`：`X-Content-Type-Options: nosniff`、`Referrer-Policy: strict-origin-when-cross-origin`、`X-Frame-Options: DENY`、`Permissions-Policy`。
 - `/assets/*`：`Cache-Control: public, max-age=31536000, immutable`。Vite 产物文件名带内容 hash，可以长期缓存；HTML 不受影响。
@@ -248,27 +240,22 @@ Invoke-RestMethod https://bonvoyage.dpdns.org/api/health -Headers @{ "x-admin-to
 
 ### 结构化日志
 
-所有 Functions 日志都走 `functions/_shared/log.js` 的 `log(level, event, fields, env)`（快捷方式 `logInfo` / `logWarn` / `logError`）。每次调用输出**一行 JSON**，可以直接被 `wrangler tail` / Logpush 按事件名过滤：
-
-```bash
-# 实时看某个 Pages 项目的 Functions 日志（--format json 输出单行 JSON）
-pnpm dlx wrangler pages deployment tail --project-name your-pages-project --format json
-
-# 只看标签失败
-pnpm dlx wrangler pages deployment tail --project-name your-pages-project --format json \
-  | grep '"event":"tag_fail"'
-
-# 只看索引写入失败，并区分是哪条写入路径
-pnpm dlx wrangler pages deployment tail --project-name your-pages-project --format json \
-  | grep '"event":"index_write_fail"'
-```
-
-PowerShell 里把 `grep` 换成 `Select-String`：
+所有 Worker 日志都走 `functions/_shared/log.js` 的 `log(level, event, fields, env)`（快捷方式 `logInfo` / `logWarn` / `logError`）。每次调用输出**一行 JSON**，可以直接通过 `cf observability tail` / Logpush 按事件名过滤：
 
 ```powershell
-pnpm dlx wrangler pages deployment tail --project-name your-pages-project --format json |
+# 实时查看 Worker 日志（按行输出 JSON）
+pnpm exec cf observability tail --worker your-worker-name
+
+# 只看标签失败
+pnpm exec cf observability tail --worker your-worker-name |
   Select-String '"event":"tag_fail"'
+
+# 只看索引写入失败，并区分写入路径
+pnpm exec cf observability tail --worker your-worker-name |
+  Select-String '"event":"index_write_fail"'
 ```
+
+Linux / macOS 终端可将 `Select-String` 替换为 `grep`。
 
 字段约定：
 
@@ -347,18 +334,17 @@ node scripts/rebuild-r2-index.mjs
 
 ## 技术栈
 
-`Vue 3` · `TypeScript` · `Vite 8` · `Pinia` · `Tailwind CSS 4` · `PhotoSwipe 5` · `Cloudflare Pages Functions` · `R2` · `Workers AI`
+`Vue 3` · `TypeScript` · `Vite 8` · `Pinia` · `Tailwind CSS 4` · `PhotoSwipe 5` · `Cloudflare Workers` · `Static Assets` · `R2` · `Workers AI`
 
 ## 常用命令
 
 | 命令 | 说明 |
 | --- | --- |
-| `pnpm dev` | 启动 Vite；可用 `VITE_DEV_API_PROXY` 对接 API |
-| `pnpm dev:pages` | 构建并启动本地 Pages Functions |
+| `pnpm dev` | 调用 `cf dev` 启动本地开发服务器（Vue HMR + 本地 Worker）；可选 `VITE_DEV_API_PROXY` 代理 `/api` |
 | `pnpm test` | 运行 Node 测试 |
-| `pnpm build` | 类型检查并构建到 `dist/` |
+| `pnpm build` | 执行 `vue-tsc --noEmit && cf build` 进行类型检查与构建 |
 | `pnpm check` | 运行测试、前后端类型检查（`vue-tsc` + `tsc -p tsconfig.functions.json`）与项目自检 |
-| `pnpm deploy` | 构建并部署到 Cloudflare Pages 的 `main` 分支；项目名取自 `CF_PAGES_PROJECT` / `wrangler.toml` |
+| `pnpm deploy` | 执行 `vue-tsc --noEmit && cf deploy` 构建并部署到 Cloudflare Workers |
 | `pnpm smoke:live` | 只读线上冒烟测试；`SMOKE_BASE_URL` 可改目标，`--include-auth` 额外验证限流状态码 |
 
 ## 协作

@@ -4,7 +4,7 @@
 
 ### 1. Scope / Trigger
 
-Use this contract when changing tags, collection membership/visibility, collection filtering, or `meta/_index.json`. These fields cross Vue, Pages Functions, per-image metadata, and the R2 aggregate index.
+Use this contract when changing tags, collection membership/visibility, collection filtering, or `meta/_index.json`. These fields cross Vue, Cloudflare Workers handlers, per-image metadata, and the R2 aggregate index.
 
 ### 2. Signatures
 

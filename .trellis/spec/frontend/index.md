@@ -23,7 +23,7 @@ This directory contains guidelines for frontend development. Fill in each file w
 | [Image Organization Contract](./image-organization-contract.md) | R2 metadata, collection API, and UI synchronization | Active |
 | [Image Access Contract](./image-access-contract.md) | Visibility, admin sessions, and media cache isolation | Active |
 | [Share Link Contract](./share-link-contract.md) | Revocable unlisted access tokens and URL propagation | Active |
-| [Local Dev Config Contract](./local-dev-config-contract.md) | Fork-safe Wrangler/env/proxy and rebuild script wiring | Active |
+| [Local Dev Config Contract](./local-dev-config-contract.md) | Fork-safe Cloudflare config/env/proxy and rebuild script wiring | Active |
 
 ---
 

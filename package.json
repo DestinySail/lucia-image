@@ -7,11 +7,10 @@
   },
   "packageManager": "pnpm@12.11.2",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 5173",
-    "dev:pages": "pnpm build && wrangler pages dev dist --ip 127.0.0.1 --port 8788",
+    "dev": "cf dev --host 127.0.0.1 --port 5173",
     "test": "node --test \"src/**/*.test.ts\" \"functions/**/*.test.js\"",
-    "build": "vue-tsc --noEmit && vite build",
-    "deploy": "pnpm build && node scripts/deploy.mjs",
+    "build": "vue-tsc --noEmit && cf build",
+    "deploy": "vue-tsc --noEmit && cf deploy",
     "smoke:live": "node scripts/smoke-live.mjs",
     "check": "pnpm test && vue-tsc --noEmit && tsc -p tsconfig.functions.json && node scripts/self-check.js"
   },
@@ -32,13 +31,14 @@
     "vue-router": "^4.5.0"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.2.3",
     "@tailwindcss/vite": "^4.3.2",
     "@types/node": "^26.1.0",
     "@vitejs/plugin-vue": "^6.0.0",
+    "cf": "^1.4.0",
     "tailwindcss": "^4.3.2",
     "typescript": "^5.8.0",
     "vite": "^8.0.0",
-    "vue-tsc": "^3.0.0",
-    "wrangler": "^4.24.0"
+    "vue-tsc": "^3.0.0"
   }
 }

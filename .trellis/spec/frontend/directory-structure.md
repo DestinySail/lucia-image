@@ -39,8 +39,8 @@ src/
 
 functions/
 ├── env.d.ts                 # Cloudflare Workers CacheStorage.default & RequestInit.cf ambient types
-├── admin.js                 # SPA fallback for `/admin`
-├── i/[id].js                # SPA fallback + public-only escaped OpenGraph/Twitter Card injection
+├── worker.js                # Cloudflare Worker entrypoint routing `/api/*` and `/i/*` (`runWorkerFirst`)
+├── i/[id].js                # `/i/:id` handler + public-only escaped OpenGraph/Twitter Card injection
 ├── _shared/
 │   ├── access.js            # Visibility normalization, canReadImage, share token hashing/verification
 │   ├── auth.js              # Rate-limited login, HMAC token signing (`ADMIN_TOKEN_SECRET` fallback `ADMIN_PASSWORD`)
@@ -64,9 +64,10 @@ functions/
 scripts/
 ├── rebuild-r2-index.mjs     # CLI & importable R2 index rebuild (retry, abort on error, heal visibility, write stamp)
 ├── self-check.js            # Static invariants + handler smoke checks
-├── deploy.mjs               # Parameterized Wrangler Pages deploy
 ├── smoke-live.mjs           # Read-only production smoke test
 └── generate-image-variants.py
+
+cloudflare.config.ts         # Cloudflare Workers + Static Assets config (`runWorkerFirst`, SPA `notFoundHandling`, R2/AI bindings)
 ```
 
 ---
